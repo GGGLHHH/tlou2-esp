@@ -1,0 +1,10 @@
+reference/
+logs/
+build/
+build-dist/
+dist/
+tools/.venv/
+tools/exe_path.txt
+__pycache__/
+*.pyc
+*.bak
