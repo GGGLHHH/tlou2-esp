@@ -82,6 +82,12 @@
   抓到以后找位置 / 速度 / 归属字段，再在程序里每帧改速度方向。哪些枪是这种子弹见 findings 第 15 节。
 - 弱点：引擎里没有这个设定（findings 第 14 节），瞄头就是最优；护甲件没处理。
 
-## 阶段 4：成品（没开始）
+## 阶段 4：成品
+
+- [x] 单文件：运行库是静态链接的（`CMAKE_MSVC_RUNTIME_LIBRARY`），`tlou2_esp.exe` 本身就是全部，设置和记录写在它旁边。
+- [x] CI（`.github/workflows/build.yml`）：推 main / PR 都编；推 `v*` 标签时核对版本号、自检不依赖运行库 DLL、把 exe 发成 Release。
+  版本号只写在 `CMakeLists.txt`，标签必须是 `v<版本号>`。
+
+### 以前列在这里、还没做的
 
 - `build.ps1 -Dist` 出单文件；菜单里加热键设置。

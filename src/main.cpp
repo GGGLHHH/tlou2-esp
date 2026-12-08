@@ -233,6 +233,7 @@ void DrawMenu(const game::World& world, bool& running)
     ImGui::SetNextWindowSize(ImVec2(440 * scale, 0), ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(60 * scale, 120 * scale), ImGuiCond_FirstUseEver);
     ImGui::Begin("最后生还者 2 辅助", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize);
+    ImGui::TextDisabled("版本 %s", TLOU2_ESP_VERSION);
 
     const game::Stats& st = world.GetStats();
     const ImVec4 warn(1.0f, 0.55f, 0.4f, 1.0f);
@@ -389,7 +390,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
 
     g_start = GetTickCount64();
     g_log = _wfsopen((Settings::Dir() + L"tlou2_esp.log").c_str(), L"w", _SH_DENYNO); // 运行中也能被别的程序读
-    Log("启动，pid %lu", GetCurrentProcessId());
+    Log("启动，版本 %s，pid %lu", TLOU2_ESP_VERSION, GetCurrentProcessId());
 
     g_cfg.Load();
     if (!overlay::Create()) {

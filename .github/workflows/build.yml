@@ -1,0 +1,84 @@
+name: build
+
+# 每次推到 main、每个 PR 都编一遍，产物 tlou2_esp.exe 挂在这次运行的页面上（Actions → 这次运行 → Artifacts）。
+# 推 v 开头的标签（比如 v1.0.0）时，另外把同一个 exe 发成 GitHub Release。Release 里只有这一个文件。
+# 版本号写在 CMakeLists.txt 的 project(... VERSION x.y.z)；标签必须是 v<版本号>，对不上就不发。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # 固定在带 VS 2022 的镜像上：build.ps1 用的生成器是 "Visual Studio 17 2022"
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 标签和版本号要一致
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $m = Select-String -Path CMakeLists.txt -Pattern 'project\(tlou2_esp VERSION ([0-9]+\.[0-9]+\.[0-9]+)'
+          if (-not $m) { throw 'CMakeLists.txt 里没找到版本号' }
+          $version = $m.Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "标签 $env:GITHUB_REF_NAME 和 CMakeLists.txt 里的版本 $version 对不上" }
+          "版本 $version"
+
+      - name: 构建
+        shell: pwsh
+        run: .\build.ps1 -Jobs 4
+
+      - name: 自检（必须是单文件：不依赖运行库 DLL）
+        shell: pwsh
+        run: |
+          $exe = '.\build\Release\tlou2_esp.exe'
+          if (-not (Test-Path $exe)) { throw "没编出 $exe" }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $deps = & $dumpbin.FullName /nologo /dependents $exe | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' }
+          '依赖的系统 DLL：' + ($deps -join ', ')
+          $bad = @($deps | Where-Object { $_ -match '(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt|concrt' })
+          if ($bad.Count) { throw "依赖了运行库 DLL，不是单文件：$($bad -join ', ')" }
+          $f = Get-Item $exe
+          '{0}  {1} 字节  SHA256 {2}' -f $f.Name, $f.Length, (Get-FileHash $exe -Algorithm SHA256).Hash
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tlou2_esp
+          path: build/Release/tlou2_esp.exe
+          if-no-files-found: error
+
+  # 只在推 v* 标签时跑：把上面编出来、自检过的那个 exe 发成 Release
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tlou2_esp
+
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" tlou2_esp.exe --verify-tag --title "$TAG" \
+            --notes "只有一个文件 tlou2_esp.exe，不用安装。游戏开无边框窗口，先进游戏，再运行它；游戏里按 Insert 打开菜单，End 退出。只支持 The Last of Us Part II Remastered（PC）v1.6.10721.0105，版本对不上会提示并停用。只用于单人内容，每日挑战（有排行榜）里整体停用。功能和说明见仓库 README。"

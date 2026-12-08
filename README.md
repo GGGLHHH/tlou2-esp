@@ -26,7 +26,7 @@
 
 ## 用法
 
-1. `.\build.ps1`，产物 `build\Release\tlou2_esp.exe`。
+1. 从 [Releases](https://github.com/GGGLHHH/tlou2-esp/releases) 下载 `tlou2_esp.exe`（只有这一个文件，不用安装）；或者自己编：`.\build.ps1`，产物 `build\Release\tlou2_esp.exe`。
 2. 游戏开**无边框窗口**，进游戏后运行 exe。
 3. `Insert` 开关菜单，`F6` 开关自瞄，`End` 退出。选目标默认「离人物最近」，菜单里可换成「离准星最近」。自瞄**按住鼠标右键**时生效（菜单里可换键），而且只在举枪时起作用。
 4. 设置存在 exe 旁边的 `tlou2_esp.ini`，运行记录在 `tlou2_esp.log`。
