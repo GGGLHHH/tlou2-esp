@@ -269,6 +269,8 @@ public:
 
     // 赴死之旅的每日挑战（有全球排行榜）：辅助在里面整体停用
     bool DailyRun() const { return dailyRun_; }
+    // 设置里打开了「每日挑战里也启用」：不再按每日挑战停用
+    void SetAllowDaily(bool v) { allowDaily_ = v; }
 
     // 武器类开关：每帧调用（内部每 100 毫秒核对一次）。开 = 把游戏自己的调试开关写成对应值，关 = 写回原值
     void UpdateWeaponMods(const WeaponMods& m);
@@ -328,6 +330,7 @@ private:
     Vec3 playerPos_{};
     uint8_t playerFaction_ = 2;
     bool dailyRun_ = false;
+    bool allowDaily_ = false;
 
     uint8_t factionCount_ = 0;
     std::vector<uint64_t> enemyBits_, friendBits_;

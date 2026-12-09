@@ -232,7 +232,7 @@ void World::ReadModeFlags()
     const bool rogue = proc_.Read<uint8_t>(proc_.Base() + kRogueModeRva) != 0;
     const uint32_t seed = proc_.Read<uint32_t>(proc_.Base() + kRogueDailySeedRva);
     const int32_t menuType = proc_.Read<int32_t>(proc_.Base() + kRogueMenuTypeRva);
-    dailyRun_ = rogue && (seed != 0 || menuType == 2);
+    dailyRun_ = !allowDaily_ && rogue && (seed != 0 || menuType == 2);
 }
 
 const World::SkelInfo* World::Skeleton(uintptr_t skel)

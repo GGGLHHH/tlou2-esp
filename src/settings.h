@@ -30,6 +30,7 @@ struct Settings {
     bool aimVisibleOnly = true;  // 自瞄不锁被挡住的
     bool magicBullet = true;     // 锁着目标时每一发直接朝目标飞
     bool aimSilent = false;      // 静默瞄准：镜头不动，只改弹道
+    bool allowDaily = false;     // 每日挑战里也启用（默认停用：有全球排行榜；用户 2026-12-09 纯离线玩，自己打开）
 
     bool pickCollectibles = true; // 收藏品 / 日记条目 / 训练手册
     bool pickSupplies = false;    // 弹药、材料、瓶子砖块（用户 2026-12-08：只要收藏品，物资不需要）
@@ -75,6 +76,7 @@ struct Settings {
         b(L"aim_visible_only", aimVisibleOnly);
         b(L"magic_bullet", magicBullet);
         b(L"aim_silent", aimSilent);
+        b(L"allow_daily", allowDaily);
         b(L"pick_collectibles", pickCollectibles);
         b(L"pick_supplies", pickSupplies);
         f(L"supply_dist", supplyDist);

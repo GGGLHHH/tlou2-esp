@@ -284,6 +284,7 @@ void DrawMenu(const game::World& world, bool& running)
         ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1.0f), "零扩散没生效：游戏这段代码和预期的不一样");
     if (world.DailyRun())
         ImGui::TextDisabled("每日挑战中，以上都不生效");
+    ToggleSwitch("每日挑战里也启用", &g_cfg.allowDaily, "每日挑战有全球排行榜，默认在里面整体停用。纯离线玩、成绩不上传时再打开");
 
     SectionTitle("自瞄");
     ToggleSwitch("自瞄（F6）", &g_cfg.aimEnabled, "举枪时准星自动转到附近敌人身上并跟住。转相机的是游戏自己的瞄准相机，不模拟鼠标");
@@ -432,6 +433,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
         }
 
         overlay::WaitForVBlank();
+        world.SetAllowDaily(g_cfg.allowDaily);
         world.Update();
         {
             game::WeaponMods wm;
