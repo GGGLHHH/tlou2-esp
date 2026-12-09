@@ -13,7 +13,7 @@ namespace magicipc {
 constexpr wchar_t kMapName[] = L"Local\\tlou2_magic_v1";
 constexpr wchar_t kUnloadEvent[] = L"Local\\tlou2_hook_unload";
 constexpr uint32_t kMagic = 0x54324D42;   // 'BM2T'
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 
 // 浮窗写：这一发要朝哪里打
 struct Request {

@@ -135,25 +135,37 @@ int ApplyGuarded(uintptr_t weapon, uintptr_t start, uintptr_t ovr, float* aim)
     }
 }
 
-// 原函数算完以后：起点可能被换成了枪口（实测离相机算的那条线平行偏开 15～40 厘米，打头会擦过去），
-// 所以按它最后用的起点重新算一次方向、直指瞄点，覆盖两份输出方向（a7 不带散布、a8 带散布，生成子弹用 a8）
-void Correct(uintptr_t finalStart, uintptr_t dirA, uintptr_t dirB, const float* aim)
+// 原函数算完以后：起点可能被换成了枪口（实测离相机算的那条线平行偏开 15～40 厘米）。
+// 2026-12-09 第一版按枪口起点重算方向，方向对了，但枪口比镜头低、偏右，从枪口到头那条线会被镜头看不出来的栏杆、箱子边挡住
+// （实测 14 米外、全程「看得见」的目标 8 发全没掉血）。所以把起点也挪回「镜头 → 瞄点」这条线上：
+// 深度取原函数给的起点投影到这条线上的位置（和枪口差不多远），方向直指瞄点。镜头看得见目标，这条线就过得去。
+// 覆盖起点（a6）和两份输出方向（a7 不带散布、a8 带散布，生成子弹用 a6 + a8）
+void Correct(const float* from, uintptr_t finalStart, uintptr_t dirA, uintptr_t dirB, const float* aim)
 {
     __try {
         if (!Ptr(finalStart) || !Ptr(dirB))
             return;
-        const float* s = reinterpret_cast<const float*>(finalStart);
-        const float dx = aim[0] - s[0], dy = aim[1] - s[1], dz = aim[2] - s[2];
+        const float dx = aim[0] - from[0], dy = aim[1] - from[1], dz = aim[2] - from[2];
         const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (!(len >= 0.2f && len < 1000.0f))
             return;
+        const float d[3] = { dx / len, dy / len, dz / len };
+        float* s = reinterpret_cast<float*>(finalStart);
+        float t = (s[0] - from[0]) * d[0] + (s[1] - from[1]) * d[1] + (s[2] - from[2]) * d[2];
+        if (t < 0.0f)
+            t = 0.0f;
+        if (t > len - 0.1f)
+            t = len - 0.1f;
+        s[0] = from[0] + d[0] * t;
+        s[1] = from[1] + d[1] * t;
+        s[2] = from[2] + d[2] * t;
         for (uintptr_t p : { dirA, dirB }) {
             if (!Ptr(p))
                 continue;
-            float* d = reinterpret_cast<float*>(p);
-            d[0] = dx / len;
-            d[1] = dy / len;
-            d[2] = dz / len;
+            float* o = reinterpret_cast<float*>(p);
+            o[0] = d[0];
+            o[1] = d[1];
+            o[2] = d[2];
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -198,7 +210,7 @@ uintptr_t HookShotDir(uintptr_t weapon, uintptr_t a2, uintptr_t a3, uintptr_t st
     }
     const uintptr_t ret = g_orig(weapon, a2, a3, start, ovr, a6, a7, a8);
     if (r > 0) {
-        Correct(a6, a7, a8, aim);
+        Correct(from, a6, a7, a8, aim);
         Record(from, a6, a8, aim);
     }
     --g_inHook;
