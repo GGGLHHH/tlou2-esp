@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "hook_link.h"
 #include "process.h"
 
 // The Last of Us Part II Remastered 外部只读数据层。
@@ -187,7 +188,7 @@ struct AimParams {
     // false = 瞄准键刚松开的那一小段：不再拉镜头、不换目标，只让魔法子弹继续盯着原来的目标。
     // 扣扳机到子弹真正打出去之间隔着几帧，松键的瞬间那一发往往还没出膛
     bool camera = true;
-    // 静默瞄准：整个过程都不拉镜头，只改弹道（目标照常按准星附近选）
+    // 静默瞄准：不管拉不拉镜头，子弹都直接打向锁定的目标（和魔法子弹一样，但不依赖自瞄开关）
     bool silent = false;
     // 选目标：true = 锁定范围内离人物最近的（默认，用户定的），false = 离准星最近的
     bool nearestToPlayer = true;
@@ -215,7 +216,9 @@ constexpr size_t kProcRecordSize = 0x60;
 constexpr uintptr_t kProcRecordBack = 0x80;
 constexpr uintptr_t kPickupItemId = 0x640;   // ItemPickup：物品 sid；紧跟着 +8 是数量（int）
 
-enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual };
+// 可开的容器（抽屉、柜子）= OpenableObject：+0x620 里面要生成的东西的名字（sid，*none* = 空的），+0x6E0 状态（0 = 没开过，实测开过的是 2），
+// +0x6E8 已生成的拾取物句柄，+0x720 物品 sid（见过 parts，不是每个都有）。有些容器里的东西要等打开才生成，之前场景里没有那个拾取物对象。
+enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Container };
 
 struct Pickup {
     uintptr_t record;
@@ -226,6 +229,7 @@ struct Pickup {
     Vec3 pos;
     float dist;          // 到相机
     const char* label;
+    bool known;          // label 是认出来的物品名（不是「物资」「未开的容器」这种统称）
 };
 
 struct Stats {
@@ -275,6 +279,8 @@ public:
     void UpdateAim(const AimParams& p);
     // 撤掉请求并恢复原值（关功能、退出时调）
     void ReleaseAim();
+    // 退出时：让注入的 DLL 摘钩子、自己卸掉
+    void ReleaseHook() { hook_.Unload(); }
     const AimInfo& Aim() const { return aimInfo_; }
     // 逐帧记录每次锁定（相机朝向、目标、偏差），写到这个 CSV；空 = 不记
     void SetAimTracePath(std::wstring path) { aimTracePath_ = std::move(path); }
@@ -399,9 +405,9 @@ private:
         void Feed(const Vec3& p, double now);
     };
     struct MagicState {
-        uintptr_t node = 0;    // 写过方向的那把武器的句柄（节点不会搬家，对象会）
-        uint32_t id = 0;
-        bool armed = false;
+        uint32_t id = 0;       // 交给 DLL 的那把武器的 Process id
+        bool armed = false;    // 正在让 DLL 改这把枪的方向
+        long seenShots = 0;    // DLL 的累计发数，上次看到的值
         uint64_t weaponSid = 0, curAmmo = 0, projType = 0;
         float speed = 0;
         bool ammoOk = false;
@@ -413,8 +419,9 @@ private:
         int pendingHealth = -1, lastHealth = -1;
         uint32_t pendingTarget = 0, trackId = 0;
         int lockVis[3]{}, hitVis[3]{};  // 核对障碍判断用：锁定期间 / 掉血那一刻，目标被标成 没跟踪 / 看得见 / 被挡 各多少次
-        MotionTrack target, cam;
+        MotionTrack target;
     } magic_;
+    hooklink::Link hook_;
     struct CodePatch {
         uintptr_t rva;
         uint8_t len;

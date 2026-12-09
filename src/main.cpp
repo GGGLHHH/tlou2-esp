@@ -195,19 +195,23 @@ void DrawEsp(const game::World& world)
 
     // 拾取物：收藏品是金色大菱形、不限距离；物资小一号，近处才写名字
     for (const game::Pickup& pk : world.Pickups()) {
-        const bool treasure = pk.kind != game::PickupKind::Supply && pk.kind != game::PickupKind::Ammo;
+        const bool treasure = pk.kind == game::PickupKind::Collectible || pk.kind == game::PickupKind::Journal || pk.kind == game::PickupKind::Manual;
+        const bool closed = pk.kind == game::PickupKind::Container;
         if (!treasure && pk.dist > g_cfg.supplyDist)
             continue;
         float px, py;
         if (!world.WorldToScreen(pk.pos, size.x, size.y, px, py) || px < 0 || px > size.x || py < 0 || py > size.y)
             continue;
-        const ImU32 pc = treasure ? IM_COL32(255, 208, 64, 255) : pk.kind == game::PickupKind::Ammo ? IM_COL32(255, 150, 70, 235) : IM_COL32(170, 240, 200, 225);
+        const ImU32 pc = treasure ? IM_COL32(255, 208, 64, 255) : closed ? IM_COL32(140, 200, 255, 235)
+            : pk.kind == game::PickupKind::Ammo ? IM_COL32(255, 150, 70, 235) : IM_COL32(170, 240, 200, 225);
         const float pr = (treasure ? 7.0f : 4.0f) * scale;
         draw->AddNgonFilled(ImVec2(px, py), pr + 1.5f * scale, IM_COL32(0, 0, 0, 170), 4);
         draw->AddNgonFilled(ImVec2(px, py), pr, pc, 4);
-        if (treasure || pk.dist <= 12.0f) {
-            char buf[64];
-            if (!treasure && pk.amount > 1)
+        { // 名字一直写，不看距离（用户 2026-12-08 要的）
+            char buf[96];
+            if (closed && pk.known)
+                snprintf(buf, sizeof(buf), "未开 · %s · %.0f 米", pk.label, static_cast<double>(pk.dist));
+            else if (!treasure && pk.amount > 1)
                 snprintf(buf, sizeof(buf), "%s ×%d · %.0f 米", pk.label, pk.amount, static_cast<double>(pk.dist));
             else
                 snprintf(buf, sizeof(buf), "%s · %.0f 米", pk.label, static_cast<double>(pk.dist));
@@ -215,7 +219,7 @@ void DrawEsp(const game::World& world)
         }
     }
 
-    if (g_cfg.aimEnabled && g_cfg.aimFovCircle) {
+    if ((g_cfg.aimEnabled || g_cfg.aimSilent) && g_cfg.aimFovCircle) {
         const float rr = std::tan(g_cfg.aimFov * 3.14159265f / 180.0f) * focal;
         draw->AddCircle(ImVec2(size.x * world.Cam().retX, size.y * world.Cam().retY), rr, IM_COL32(255, 255, 255, 70), 96, thick); // 以准星为圆心
     }
@@ -257,8 +261,8 @@ void DrawMenu(const game::World& world, bool& running)
     ToggleSwitch("障碍判断", &g_cfg.occlusion, "读游戏自己为瞄准辅助记的「看不看得见」：看得见 = 敌人颜色加实心点，被挡住 = 另一种颜色");
     ToggleSwitch("显示同伴和中立", &g_cfg.showNonHostile, "按游戏自己的阵营关系区分，剧情里换阵营也跟着变");
     ToggleSwitch("显示尸体", &g_cfg.showCorpses);
-    ToggleSwitch("收藏品", &g_cfg.pickCollectibles, "剧情里的收藏品、日记条目、训练手册，金色菱形、不限距离。赴死之旅里没有收藏品");
-    ToggleSwitch("物资", &g_cfg.pickSupplies, "弹药（橙）、材料和瓶子砖块（绿）。12 米内写名字和数量");
+    ToggleSwitch("收藏品", &g_cfg.pickCollectibles, "剧情里的收藏品、日记条目、训练手册，金色菱形、不限距离，名字一直显示。赴死之旅里没有收藏品");
+    ToggleSwitch("物资", &g_cfg.pickSupplies, "弹药（橙）、材料和瓶子砖块（绿）、还没开过的容器（蓝）。名字一直显示");
     ImGui::SliderFloat("物资距离", &g_cfg.supplyDist, 5.0f, 80.0f, "%.0f 米");
     ImGui::SetNextItemWidth(220 * scale);
     ImGui::SliderFloat("最远距离", &g_cfg.maxDist, 10.0f, 300.0f, "%.0f 米");
@@ -312,7 +316,7 @@ void DrawMenu(const game::World& world, bool& running)
     ToggleSwitch("魔法子弹", &g_cfg.magicBullet, "锁着目标时，每一发的弹道直接指向目标（按目标和自己的移动外推），不用等镜头转到位。弹速不变；弓、弩、喷火器不生效");
     ToggleSwitch("显示锁定范围", &g_cfg.aimFovCircle);
     ImGui::SetNextItemWidth(220 * scale);
-    ToggleSwitch("静默瞄准", &g_cfg.aimSilent, "镜头完全不动，只改弹道：按住瞄准键时，锁定范围内离准星最近的敌人会被每一发直接命中。建议同时打开「画出锁定范围」");
+    ToggleSwitch("静默瞄准", &g_cfg.aimSilent, "按住瞄准键时，每一发都直接打向锁定范围内的敌人，镜头不动。不依赖自瞄开关；和自瞄一起开 = 镜头照样拉、子弹也直接命中。建议同时打开「显示锁定范围」");
     ImGui::SliderFloat("锁定范围", &g_cfg.aimFov, 2.0f, 45.0f, "准星 %.0f° 以内");
     ImGui::SetNextItemWidth(220 * scale);
     ImGui::SliderFloat("转速", &g_cfg.aimSpeed, 1.0f, 30.0f, "%.0f（越小越柔）");
@@ -449,15 +453,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
             const ULONGLONG tick = GetTickCount64();
             if (held)
                 lastHeld = tick;
-            const bool tail = !held && g_cfg.magicBullet && lastHeld && tick - lastHeld < 500;
-            ap.enabled = g_cfg.aimEnabled && (held || tail) && fgw && fgw == world.GameWindow();
-            ap.camera = held;
+            // 三个开关互不影响：自瞄 = 按住时拉镜头；魔法子弹 / 静默瞄准 = 子弹直接打向锁定的目标（静默不依赖自瞄开关）
+            const bool bullets = (g_cfg.aimEnabled && g_cfg.magicBullet) || g_cfg.aimSilent;
+            const bool tail = !held && bullets && lastHeld && tick - lastHeld < 500;
+            ap.enabled = (g_cfg.aimEnabled || g_cfg.aimSilent) && (held || tail) && fgw && fgw == world.GameWindow();
+            ap.camera = held && g_cfg.aimEnabled;
             ap.fovDeg = g_cfg.aimFov;
             ap.speed = g_cfg.aimSpeed;
             ap.maxDist = g_cfg.aimMaxDist;
             ap.chest = g_cfg.aimChest;
             ap.visibleOnly = g_cfg.aimVisibleOnly;
-            ap.magicBullet = g_cfg.magicBullet;
+            ap.magicBullet = g_cfg.aimEnabled && g_cfg.magicBullet;
             ap.silent = g_cfg.aimSilent;
             ap.nearestToPlayer = g_cfg.aimPriority == 0;
             world.UpdateAim(ap);
@@ -481,6 +487,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
     Sleep(110); // 武器开关每 100 毫秒才核对一次，等过这一格再写回原值
     world.ReleaseWeaponMods();
     world.ReleaseAim(); // 撤掉瞄准请求、恢复原值
+    world.ReleaseHook(); // 让注入的 DLL 摘钩子、自己卸掉
     for (const std::string& ev : world.TakeEvents())
         Log("%s", ev.c_str());
     g_cfg.Save();

@@ -67,6 +67,7 @@ void World::TryAttach()
         modsApplied_ = 0;
         spreadState_ = 0;
         magic_ = MagicState{};
+        hook_.Reset();
     }
     const ULONGLONG now = GetTickCount64();
     if (now - lastAttachTry_ < 1000)
@@ -625,9 +626,10 @@ void World::UpdateAim(const AimParams& p)
     // 魔法子弹：不等镜头转到位，下一发直接朝目标飞。目标点得是真读到的关节，不拿估算的头去打
     const bool ptReal = p.chest && (best->boneMask >> kChest & 1) ? true : best->hasHead;
     UpdateMagic((p.magicBullet || p.silent) && ptReal, best, pt);
-    if (!p.camera || p.silent) {
-        // 松键后的尾巴 / 静默瞄准：镜头不拉，只留魔法子弹
-        EndLock(p.silent ? "静默瞄准" : "松开");
+    if (!p.camera) {
+        // 松键后的尾巴 / 只开了静默瞄准：镜头不拉，只改弹道
+        // 开着自瞄时走到这里 = 松开瞄准键后的尾巴；没开自瞄 = 只开了静默瞄准
+        EndLock(p.magicBullet ? "松开" : "静默瞄准");
         aimInfo_.targetId = aim_.targetId;
         aimInfo_.errDeg = bestAng;
         return;
@@ -855,12 +857,6 @@ bool World::ResolveAmmo(uintptr_t weapon)
 // 魔法子弹盯着同一个目标的这一段结束了（换目标 / 不锁了）：补上最后一发、写汇总
 void World::FlushMagic()
 {
-    // 一枪打死的时候目标先没了，最后写进去的那次有没有被用掉得在这里补查
-    bool lastUsed = false;
-    if (magic_.armed && attached_ && SaneAddr(magic_.node)) {
-        const uintptr_t w = proc_.Read<uintptr_t>(magic_.node + 8);
-        lastUsed = SaneAddr(w) && proc_.Read<uint32_t>(w + kProcId) == magic_.id && proc_.Read<uint8_t>(w + kWeaponShotVelHas) == 0;
-    }
     bool killed = false;
     int vis = 0;
     for (const Npc& n : npcs_) {
@@ -870,9 +866,12 @@ void World::FlushMagic()
             break;
         }
     }
-    if (lastUsed) {
-        ++magic_.shots;
-        magic_.armed = false; // 已经被用掉了，后面不用再清、也别再算一次
+    // 一枪打死的时候目标先没了：最后那一发要在这里补算
+    const magicipc::Shared* sh = hook_.Get();
+    const long d = magic_.armed && sh ? sh->shots - magic_.seenShots : 0;
+    if (d > 0) {
+        magic_.shots += static_cast<int>(d);
+        magic_.seenShots += d;
         if (killed) {
             ++magic_.hits;
             ++magic_.hitVis[vis];
@@ -885,7 +884,7 @@ void World::FlushMagic()
     const int* hv = magic_.hitVis;
     char buf[320];
     if (magic_.shots > 0) {
-        snprintf(buf, sizeof(buf), "魔法子弹：目标 %u 身上改了 %d 发的弹道，其中 %d 发之后目标掉血 / 死亡（弹速 %.0f，%s）%s",
+        snprintf(buf, sizeof(buf), "魔法子弹：目标 %u 身上改了 %d 发的弹道，其中 %d 发之后目标掉血 / 死亡（弹速 %.0f，%s，游戏线程改向）%s",
             magic_.trackId, magic_.shots, magic_.hits, static_cast<double>(magic_.speed), magic_.projType ? "有飞行时间" : "开火当帧结算",
             killed ? "，目标已死" : "");
         events_.emplace_back(buf);
@@ -905,34 +904,30 @@ void World::DisarmMagic()
 {
     if (magic_.trackId)
         FlushMagic();
-    if (magic_.armed && attached_ && proc_.CanWrite() && SaneAddr(magic_.node)) {
-        // 对象会搬家，从句柄重新取；确实还是那把枪才清
-        const uintptr_t w = proc_.Read<uintptr_t>(magic_.node + 8);
-        if (SaneAddr(w) && proc_.Read<uint32_t>(w + kProcId) == magic_.id) {
-            const uint8_t zero = 0;
-            proc_.Write(w + kWeaponShotVelHas, zero);
-        }
-    }
+    // 只是告诉 DLL「别改了」：写的是我们自己的共享内存，不碰游戏对象
+    if (magic_.armed)
+        if (magicipc::Shared* sh = hook_.Get())
+            magicipc::Publish(sh, magicipc::Request{});
     magic_.armed = false;
-    magic_.node = 0;
     magic_.id = 0;
     magic_.trackId = 0;
 }
 
+// 魔法子弹 / 静默瞄准。2026-12-09 起不再从外面写武器对象（对象会搬家，写偏过一次把游戏写崩了，见 findings 第 12 节）：
+// 只把目标点、目标速度、弹速放进共享内存，由注入的 DLL 在开枪那一刻、在游戏线程上改这一发的方向
 void World::UpdateMagic(bool want, const Npc* target, const Vec3& pt)
 {
     const double now = NowSec();
-    magic_.cam.Feed(cam_.pos, now);
     if (!want || !target || !SaneAddr(playerAddr_)) {
         DisarmMagic();
         return;
     }
-    // 当前武器：开火控制器里的句柄
-    uintptr_t node = 0, weapon = 0;
+    // 当前武器：开火控制器里的句柄（只读）
     uint32_t id = 0;
+    uintptr_t weapon = 0;
     const uintptr_t fc = proc_.Read<uintptr_t>(playerAddr_ + kPlayerFireCtrl);
     if (SaneAddr(fc)) {
-        node = proc_.Read<uintptr_t>(fc + kFireCtrlWeapon);
+        const uintptr_t node = proc_.Read<uintptr_t>(fc + kFireCtrlWeapon);
         id = proc_.Read<uint32_t>(fc + kFireCtrlWeapon + 8);
         if (SaneAddr(node) && id) {
             const uintptr_t w = proc_.Read<uintptr_t>(node + 8);
@@ -940,12 +935,17 @@ void World::UpdateMagic(bool want, const Npc* target, const Vec3& pt)
                 weapon = w;
         }
     }
-    if (!weapon || !ResolveAmmo(weapon) || !proc_.EnableWrite()) {
+    if (!weapon || !ResolveAmmo(weapon)) {
         DisarmMagic();
         return;
     }
-    if (magic_.armed && (magic_.node != node || magic_.id != id))
-        DisarmMagic(); // 换枪了：先把上一把的清掉
+    magicipc::Shared* sh = hook_.Ensure(proc_.Pid(), events_);
+    if (!sh) {
+        DisarmMagic();
+        return;
+    }
+    if (magic_.armed && magic_.id != id)
+        DisarmMagic(); // 换枪了
 
     if (magic_.trackId != target->id) {
         if (magic_.trackId)
@@ -968,42 +968,37 @@ void World::UpdateMagic(bool want, const Npc* target, const Vec3& pt)
             magic_.pending = false;
         }
     }
-    // 上一轮写进去的被游戏用掉了 = 这把枪刚开了一发
-    if (magic_.armed && proc_.Read<uint8_t>(weapon + kWeaponShotVelHas) == 0) {
-        ++magic_.shots;
+    // DLL 的累计发数涨了 = 这把枪刚开了一发、方向被改了
+    const long shots = sh->shots;
+    if (magic_.armed && shots > magic_.seenShots) {
+        magic_.shots += static_cast<int>(shots - magic_.seenShots);
         magic_.pending = true;
         magic_.pendingAt = now;
         magic_.pendingTarget = target->id;
         magic_.pendingHealth = magic_.lastHealth;
     }
+    magic_.seenShots = shots;
     magic_.lastHealth = health;
 
-    // 目标和相机都外推到子弹结算的时候：手里的位置是上一帧的，子弹要到下一帧才算；有飞行时间的再加上飞行时间
+    LARGE_INTEGER qpc;
+    QueryPerformanceCounter(&qpc);
     const MotionTrack& tt = magic_.target;
-    const MotionTrack& ct = magic_.cam;
-    float leadT = static_cast<float>(std::min(0.03, (now - tt.lastAt) + tt.period * 0.5));
-    const float leadC = static_cast<float>(std::min(0.03, (now - ct.lastAt) + ct.period * 0.5));
-    const Vec3 c{ cam_.pos.x + ct.vel.x * leadC, cam_.pos.y + ct.vel.y * leadC, cam_.pos.z + ct.vel.z * leadC };
-    float dx = pt.x - c.x, dy = pt.y - c.y, dz = pt.z - c.z;
-    if (magic_.projType != 0)
-        leadT += std::min(0.5f, std::sqrt(dx * dx + dy * dy + dz * dz) / magic_.speed);
-    dx += tt.vel.x * leadT;
-    dy += tt.vel.y * leadT;
-    dz += tt.vel.z * leadT;
-    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (len < 0.2f) {
-        DisarmMagic();
-        return;
-    }
-    // 长度 = 这把枪原本的弹速，所以命中时间和原来一样
-    const float k = magic_.speed / len;
-    const float vel[4] = { dx * k, dy * k, dz * k, 0.0f };
-    const uint8_t one = 1;
-    if (proc_.WriteRaw(weapon + kWeaponShotVel, vel, sizeof(vel)) && proc_.Write(weapon + kWeaponShotVelHas, one)) {
-        magic_.armed = true;
-        magic_.node = node;
-        magic_.id = id;
-    }
+    magicipc::Request r;
+    r.weaponId = id;
+    r.trackId = target->id;
+    r.target[0] = pt.x;
+    r.target[1] = pt.y;
+    r.target[2] = pt.z;
+    r.vel[0] = tt.vel.x;
+    r.vel[1] = tt.vel.y;
+    r.vel[2] = tt.vel.z;
+    r.speed = magic_.speed;
+    r.maxFlight = magic_.projType != 0 ? 0.5f : 0.0f;
+    r.sampleQpc = qpc.QuadPart;
+    r.heartbeatQpc = qpc.QuadPart;
+    magicipc::Publish(sh, r);
+    magic_.armed = true;
+    magic_.id = id;
 }
 
 static const char* ItemLabel(uint64_t sid)
@@ -1017,6 +1012,8 @@ static const char* ItemLabel(uint64_t sid)
     case Sid("explosive"): return "爆炸物";
     case Sid("bottle"): return "瓶子";
     case Sid("brick"): return "砖块";
+    case Sid("parts"): return "零件";
+    case Sid("player-upgrade-supplements"): return "补给品";
     default: return nullptr;
     }
 }
@@ -1108,9 +1105,10 @@ void World::ScanPickups(bool collectibles, bool supplies)
             case Sid("HiddenTreasure"): kind = PickupKind::Collectible; break;
             case Sid("JournalTreasure"): kind = PickupKind::Journal; break;
             case Sid("UpgradeManualPickup"): kind = PickupKind::Manual; break;
+            case Sid("OpenableObject"): kind = PickupKind::Container; break;
             default: continue;
             }
-            if (kind == PickupKind::Supply ? !supplies : !collectibles)
+            if (kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
                 continue;
             Pickup pk{};
             pk.record = rec;
@@ -1120,7 +1118,19 @@ void World::ScanPickups(bool collectibles, bool supplies)
             if (!std::isfinite(pk.pos.x) || !std::isfinite(pk.pos.y) || !std::isfinite(pk.pos.z)
                 || (pk.pos.x == 0.0f && pk.pos.y == 0.0f && pk.pos.z == 0.0f))
                 continue;
-            if (kind == PickupKind::Supply) {
+            if (kind == PickupKind::Container) {
+                // 只标「没开过、里面登记了东西、东西还没生成出来」的
+                uint8_t c[0x128]; // 对象的 +0x600 起
+                if (!proc_.ReadRaw(p8 + 0x600, c, sizeof(c)))
+                    continue;
+                const uint64_t loot = At<uint64_t>(c, 0x20);
+                if (!loot || loot == Sid("*none*") || c[0xE0] != 0 || At<uintptr_t>(c, 0xE8))
+                    continue;
+                pk.item = At<uint64_t>(c, 0x120);
+                const char* inner = ItemLabel(pk.item);
+                pk.label = inner ? inner : "未开的容器";
+                pk.known = inner != nullptr;
+            } else if (kind == PickupKind::Supply) {
                 struct {
                     uint64_t item;
                     int32_t amount;
@@ -1132,6 +1142,7 @@ void World::ScanPickups(bool collectibles, bool supplies)
                 pk.item = it2.item;
                 pk.amount = it2.amount;
                 pk.label = ItemLabel(it2.item);
+                pk.known = pk.label != nullptr;
                 if (!pk.label) {
                     if (std::binary_search(ammoSids_.begin(), ammoSids_.end(), it2.item)) {
                         pk.kind = PickupKind::Ammo;

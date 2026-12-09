@@ -1,0 +1,3 @@
+// ASCII only (rc.exe reads this in the ANSI code page). The DLL is copied here after tlou2_hook builds.
+#include "@CMAKE_SOURCE_DIR@/src/hook_res.h"
+IDR_HOOK_DLL RCDATA "@HOOK_EMBED_DLL@"
