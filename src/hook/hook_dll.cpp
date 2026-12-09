@@ -14,6 +14,7 @@
 #include <share.h>
 
 #include <atomic>
+#include <initializer_list>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -78,7 +79,7 @@ template <typename T>
 T Rd(uintptr_t a) { return *reinterpret_cast<const T*>(a); }
 
 // 开枪那一刻：是浮窗指定的那把枪就把栈上的「这一发初速度」填好。返回 true = 改了
-bool Apply(uintptr_t weapon, uintptr_t start, uintptr_t ovr)
+bool Apply(uintptr_t weapon, uintptr_t start, uintptr_t ovr, float* aim)
 {
     magicipc::Request r;
     if (!g_sh || !magicipc::ReadRequest(g_sh, r) || !r.weaponId || !Ptr(weapon) || !Ptr(start) || !Ptr(ovr))
@@ -110,6 +111,9 @@ bool Apply(uintptr_t weapon, uintptr_t start, uintptr_t ovr)
     const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (!(len >= 0.2f && len < 1000.0f))
         return false;
+    aim[0] = o[0] + dx;
+    aim[1] = o[1] + dy;
+    aim[2] = o[2] + dz;
     const float k = r.speed / len;
     float* v = reinterpret_cast<float*>(ovr);
     v[0] = dx * k;
@@ -119,24 +123,70 @@ bool Apply(uintptr_t weapon, uintptr_t start, uintptr_t ovr)
     *reinterpret_cast<uint8_t*>(ovr + 0x10) = 1;
     g_sh->lastShotTrack = r.trackId;
     g_sh->lastShotQpc = now.QuadPart;
-    InterlockedIncrement(&g_sh->shots);
     return true;
 }
 
-int ApplyGuarded(uintptr_t weapon, uintptr_t start, uintptr_t ovr)
+int ApplyGuarded(uintptr_t weapon, uintptr_t start, uintptr_t ovr, float* aim)
 {
     __try {
-        return Apply(weapon, start, ovr) ? 1 : 0;
+        return Apply(weapon, start, ovr, aim) ? 1 : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
 }
 
+// 原函数算完以后：起点可能被换成了枪口（实测离相机算的那条线平行偏开 15～40 厘米，打头会擦过去），
+// 所以按它最后用的起点重新算一次方向、直指瞄点，覆盖两份输出方向（a7 不带散布、a8 带散布，生成子弹用 a8）
+void Correct(uintptr_t finalStart, uintptr_t dirA, uintptr_t dirB, const float* aim)
+{
+    __try {
+        if (!Ptr(finalStart) || !Ptr(dirB))
+            return;
+        const float* s = reinterpret_cast<const float*>(finalStart);
+        const float dx = aim[0] - s[0], dy = aim[1] - s[1], dz = aim[2] - s[2];
+        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(len >= 0.2f && len < 1000.0f))
+            return;
+        for (uintptr_t p : { dirA, dirB }) {
+            if (!Ptr(p))
+                continue;
+            float* d = reinterpret_cast<float*>(p);
+            d[0] = dx / len;
+            d[1] = dy / len;
+            d[2] = dz / len;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// 把游戏最后实际用的起点和方向记下来，浮窗拿去核对弹道
+void Record(const float* start, uintptr_t finalStart, uintptr_t finalDir, const float* aim)
+{
+    __try {
+        magicipc::Shared::Shot& s = g_sh->lastShot;
+        s.qpc = g_sh->lastShotQpc;
+        for (int i = 0; i < 3; ++i) {
+            s.start[i] = start[i];
+            s.finalStart[i] = Ptr(finalStart) ? reinterpret_cast<const float*>(finalStart)[i] : 0.0f;
+            s.finalDir[i] = Ptr(finalDir) ? reinterpret_cast<const float*>(finalDir)[i] : 0.0f;
+            s.aimPoint[i] = aim[i];
+        }
+        MemoryBarrier();
+        InterlockedIncrement(&g_sh->lastShotSeq);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    InterlockedIncrement(&g_sh->shots);
+}
+
 uintptr_t HookShotDir(uintptr_t weapon, uintptr_t a2, uintptr_t a3, uintptr_t start, uintptr_t ovr, uintptr_t a6, uintptr_t a7, uintptr_t a8)
 {
     ++g_inHook;
+    float aim[3]{}, from[3]{};
+    int r = 0;
     if (g_faults.load() < 8) {
-        const int r = ApplyGuarded(weapon, start, ovr);
+        r = ApplyGuarded(weapon, start, ovr, aim);
+        if (r > 0)
+            std::memcpy(from, reinterpret_cast<const void*>(start), sizeof(from));
         if (r < 0) {
             const int f = ++g_faults;
             Log("改方向时出了异常（第 %d 次）%s", f, f >= 8 ? "，不再改了" : "");
@@ -147,6 +197,10 @@ uintptr_t HookShotDir(uintptr_t weapon, uintptr_t a2, uintptr_t a3, uintptr_t st
         }
     }
     const uintptr_t ret = g_orig(weapon, a2, a3, start, ovr, a6, a7, a8);
+    if (r > 0) {
+        Correct(a6, a7, a8, aim);
+        Record(from, a6, a8, aim);
+    }
     --g_inHook;
     return ret;
 }

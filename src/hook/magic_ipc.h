@@ -13,7 +13,7 @@ namespace magicipc {
 constexpr wchar_t kMapName[] = L"Local\\tlou2_magic_v1";
 constexpr wchar_t kUnloadEvent[] = L"Local\\tlou2_hook_unload";
 constexpr uint32_t kMagic = 0x54324D42;   // 'BM2T'
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 3;
 
 // 浮窗写：这一发要朝哪里打
 struct Request {
@@ -37,6 +37,15 @@ struct Shared {
     uint32_t lastShotTrack;
     int64_t lastShotQpc;
     int32_t patchedSlots;    // DLL 写：换掉了几个虚表槽
+    // DLL 写：最近一发改过方向的子弹，游戏最后实际用的起点和方向（弹道核对用）。先写字段，最后 lastShotSeq 加 1
+    struct Shot {
+        int64_t qpc;
+        float start[4];      // 传进来的起点
+        float finalStart[4]; // 原函数算完的起点（可能沿方向挪过）
+        float finalDir[4];   // 原函数算完的方向（带散布）
+        float aimPoint[4];   // 我们瞄的点（已外推）
+    } lastShot;
+    volatile LONG lastShotSeq;
 };
 
 inline void Publish(Shared* sh, const Request& r)

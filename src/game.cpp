@@ -541,6 +541,7 @@ void World::ReleaseAim()
 
 void World::UpdateAim(const AimParams& p)
 {
+    UpdateShotProbe();
     aimInfo_ = AimInfo{};
     const bool can = p.enabled && attached_ && versionOk_ && !dailyRun_ && cam_.valid && playerValid_;
     if (!can) {
@@ -625,6 +626,7 @@ void World::UpdateAim(const AimParams& p)
     const float pos[4] = { pt.x, pt.y, pt.z, 1.0f };
     // 魔法子弹：不等镜头转到位，下一发直接朝目标飞。目标点得是真读到的关节，不拿估算的头去打
     const bool ptReal = p.chest && (best->boneMask >> kChest & 1) ? true : best->hasHead;
+    magic_.aimChest = p.chest && (best->boneMask >> kChest & 1);
     UpdateMagic((p.magicBullet || p.silent) && ptReal, best, pt);
     if (!p.camera) {
         // 松键后的尾巴 / 只开了静默瞄准：镜头不拉，只改弹道
@@ -913,6 +915,91 @@ void World::DisarmMagic()
     magic_.trackId = 0;
 }
 
+// 弹道核对（2026-12-09，查栓动步枪打不中）：DLL 记下游戏最后实际用的起点和方向，
+// 这里算「瞄点离弹道多远」（方向对不对）和「子弹飞到时目标离弹道多远」（预判对不对），再看之后 0.6 秒内掉没掉血
+void World::StartShotProbe(const magicipc::Shared* sh)
+{
+    if (magic_.probe.active)
+        UpdateShotProbe(); // 上一发还没写，先按现在的情况写掉
+    const magicipc::Shared::Shot s = sh->lastShot;
+    auto& pr = magic_.probe;
+    pr = {};
+    static const double inv = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return 1.0 / static_cast<double>(f.QuadPart);
+    }();
+    float dl = std::sqrt(s.finalDir[0] * s.finalDir[0] + s.finalDir[1] * s.finalDir[1] + s.finalDir[2] * s.finalDir[2]);
+    if (!(dl > 0.5f && dl < 1.5f))
+        return;
+    for (int i = 0; i < 3; ++i) {
+        pr.start[i] = s.finalStart[i];
+        pr.dir[i] = s.finalDir[i] / dl;
+    }
+    const float ax = s.aimPoint[0] - pr.start[0], ay = s.aimPoint[1] - pr.start[1], az = s.aimPoint[2] - pr.start[2];
+    const float along = ax * pr.dir[0] + ay * pr.dir[1] + az * pr.dir[2];
+    const float px = ax - along * pr.dir[0], py = ay - along * pr.dir[1], pz = az - along * pr.dir[2];
+    pr.aimMiss = std::sqrt(px * px + py * py + pz * pz);
+    pr.dist = along;
+    pr.shotAt = static_cast<double>(s.qpc) * inv;
+    pr.arriveAt = pr.shotAt + (magic_.projType != 0 && magic_.speed > 1.0f ? along / magic_.speed : 0.0);
+    pr.target = magic_.trackId;
+    pr.chest = magic_.aimChest;
+    for (const Npc& n : npcs_)
+        if (n.id == pr.target) {
+            pr.startHealth = n.hasHealth ? n.health : -1;
+            pr.startH = pr.chest && (n.boneMask >> kChest & 1) ? n.bones[kChest] : n.head;
+        }
+    pr.active = true;
+}
+
+void World::UpdateShotProbe()
+{
+    auto& pr = magic_.probe;
+    if (!pr.active)
+        return;
+    const double now = NowSec();
+    const Npc* t = nullptr;
+    for (const Npc& n : npcs_)
+        if (n.id == pr.target)
+            t = &n;
+    if (t) {
+        const Vec3 h = pr.chest && (t->boneMask >> kChest & 1) ? t->bones[kChest] : t->head;
+        if (!pr.arrived && t->dead) {
+            pr.arrived = true; // 已经死了：头会被布娃娃甩开，量出来没意义
+        } else if (!pr.arrived && now >= pr.arriveAt) {
+            // 子弹到达那一刻目标在哪：在上一帧和这一帧之间插值
+            Vec3 at = h;
+            if (pr.havePrev && now > pr.prevAt && pr.arriveAt > pr.prevAt) {
+                const float k = static_cast<float>((pr.arriveAt - pr.prevAt) / (now - pr.prevAt));
+                at = Vec3{ pr.prevH.x + (h.x - pr.prevH.x) * k, pr.prevH.y + (h.y - pr.prevH.y) * k, pr.prevH.z + (h.z - pr.prevH.z) * k };
+            }
+            const float ax = at.x - pr.start[0], ay = at.y - pr.start[1], az = at.z - pr.start[2];
+            const float along = ax * pr.dir[0] + ay * pr.dir[1] + az * pr.dir[2];
+            const float px = ax - along * pr.dir[0], py = ay - along * pr.dir[1], pz = az - along * pr.dir[2];
+            pr.headMiss = std::sqrt(px * px + py * py + pz * pz);
+            const float mx = at.x - pr.startH.x, my = at.y - pr.startH.y, mz = at.z - pr.startH.z;
+            pr.moveFromStart = std::sqrt(mx * mx + my * my + mz * mz);
+            pr.arrived = true;
+        }
+        if (t->dead || (pr.startHealth >= 0 && t->hasHealth && t->health < pr.startHealth))
+            pr.dropped = true;
+        pr.prevH = h;
+        pr.prevAt = now;
+        pr.havePrev = true;
+    }
+    if (t && now - pr.shotAt < 0.6)
+        return;
+    char buf[320];
+    snprintf(buf, sizeof(buf), "弹道核对：目标 %u（%s）距离 %.1f 米、%s %.0f 毫秒｜瞄点离弹道 %.1f 厘米｜子弹到时%s离弹道 %s 厘米（期间移动 %.0f 厘米）｜之后掉血：%s",
+        pr.target, pr.chest ? "胸口" : "头", static_cast<double>(pr.dist), magic_.projType ? "飞行" : "当帧结算", (pr.arriveAt - pr.shotAt) * 1000.0,
+        static_cast<double>(pr.aimMiss * 100.0f), pr.chest ? "胸口" : "头",
+        pr.headMiss >= 0 ? std::to_string(static_cast<int>(pr.headMiss * 100.0f + 0.5f)).c_str() : "?", static_cast<double>(pr.moveFromStart * 100.0f),
+        pr.dropped ? "是" : (t ? "否" : "目标没了"));
+    events_.emplace_back(buf);
+    pr.active = false;
+}
+
 // 魔法子弹 / 静默瞄准。2026-12-09 起不再从外面写武器对象（对象会搬家，写偏过一次把游戏写崩了，见 findings 第 12 节）：
 // 只把目标点、目标速度、弹速放进共享内存，由注入的 DLL 在开枪那一刻、在游戏线程上改这一发的方向
 void World::UpdateMagic(bool want, const Npc* target, const Vec3& pt)
@@ -979,6 +1066,10 @@ void World::UpdateMagic(bool want, const Npc* target, const Vec3& pt)
     }
     magic_.seenShots = shots;
     magic_.lastHealth = health;
+    if (sh->lastShotSeq != magic_.seenShotSeq) {
+        magic_.seenShotSeq = sh->lastShotSeq;
+        StartShotProbe(sh);
+    }
 
     LARGE_INTEGER qpc;
     QueryPerformanceCounter(&qpc);

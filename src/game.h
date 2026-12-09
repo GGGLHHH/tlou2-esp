@@ -392,6 +392,8 @@ private:
     void ApplyCodePatches(bool want);
     void UpdateMagic(bool want, const Npc* target, const Vec3& pt);
     void DisarmMagic();
+    void StartShotProbe(const magicipc::Shared* sh);
+    void UpdateShotProbe();
     void FlushMagic();
     bool ResolveAmmo(uintptr_t weapon);
     uintptr_t ScriptLookup(uint64_t sid);
@@ -420,6 +422,20 @@ private:
         uint32_t pendingTarget = 0, trackId = 0;
         int lockVis[3]{}, hitVis[3]{};  // 核对障碍判断用：锁定期间 / 掉血那一刻，目标被标成 没跟踪 / 看得见 / 被挡 各多少次
         MotionTrack target;
+        bool aimChest = false;  // 这次瞄的是胸口（不是头）
+        LONG seenShotSeq = 0;
+        // 弹道核对：最近一发改过方向的子弹，等它飞到目标那儿时看目标偏了多少
+        struct Probe {
+            bool active = false, arrived = false, dropped = false, chest = false;
+            uint32_t target = 0;
+            double shotAt = 0, arriveAt = 0;
+            float start[3]{}, dir[3]{};
+            float dist = 0, aimMiss = 0, headMiss = -1, moveFromStart = 0;
+            int startHealth = -1;
+            Vec3 prevH{}, startH{};
+            double prevAt = 0;
+            bool havePrev = false;
+        } probe;
     } magic_;
     hooklink::Link hook_;
     struct CodePatch {
