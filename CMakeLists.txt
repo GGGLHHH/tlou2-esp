@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 # 版本号只写在这一处；发版时标签要和它一致（v<版本号>），CI 会核对
-project(tlou2_esp VERSION 1.1.0 LANGUAGES CXX RC)
+project(tlou2_esp VERSION 1.2.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
