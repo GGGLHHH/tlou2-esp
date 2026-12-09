@@ -17,6 +17,8 @@ constexpr uint32_t kBuildTimestamp = 0x687DF976;
 constexpr uintptr_t kPlayerHandleRva = 0x41227B0;  // 句柄节点指针；Process* = [节点+8]
 constexpr uintptr_t kPlayerIdRva = 0x41227B8;      // 要等于 Process+0x94
 constexpr uintptr_t kComponentsRva = 0x4250BB0;    // EngineComponents 表
+// 赴死之旅的「镜像」修改项：整个画面左右翻转。脚本函数 is-mirror-enabled?（0xC93AF0）读的是 [组件 0] + 0x3FEF 这个 byte
+constexpr uintptr_t kMirrorFlagOff = 0x3FEF;
 constexpr int kNpcManagerIndex = 16;
 constexpr uintptr_t kRenderCameraRva = 0x834F2C0;  // 渲染相机数组，0 号 = 主视角
 constexpr uintptr_t kFactionMgrRva = 0x93A08F0;    // +0 阵营数(byte)，+8 敌对位图*，+0x10 友好位图*
@@ -175,6 +177,7 @@ struct Camera {
     float fovDeg = 0;     // 水平 FOV；举枪时会变小
     float tanHalfH = 1.0f;
     bool valid = false;
+    bool mirrored = false; // 镜像模式：游戏把画面左右翻转了，屏幕 x 要跟着翻
 };
 
 struct AimParams {

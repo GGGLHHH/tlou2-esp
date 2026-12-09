@@ -156,6 +156,11 @@ void World::ReadCamera()
     cam_.fovDeg = fov;
     cam_.tanHalfH = std::tan(fov * 0.5f * 3.14159265f / 180.0f);
     cam_.valid = Finite(cam_.pos) && sum > 1e-3f;
+    const uintptr_t comp0 = proc_.Read<uintptr_t>(proc_.Base() + kComponentsRva);
+    const bool mirrored = SaneAddr(comp0) && proc_.Read<uint8_t>(comp0 + kMirrorFlagOff) != 0;
+    if (mirrored != cam_.mirrored)
+        events_.emplace_back(mirrored ? "画面镜像：开（赴死之旅的镜像修改项），透视左右翻转" : "画面镜像：关");
+    cam_.mirrored = mirrored;
 }
 
 void World::ReadPlayer()
@@ -1384,6 +1389,8 @@ bool World::WorldToScreen(const Vec3& p, float w, float h, float& sx, float& sy,
     if (cw < 0.05f)
         return false;
     sx = (cx / cw * 0.5f + 0.5f) * w;
+    if (cam_.mirrored)
+        sx = w - sx; // 画面被左右翻转了（赴死之旅的镜像修改项）
     sy = (0.5f - cy / cw * 0.5f) * h;
     if (depth)
         *depth = cw;
