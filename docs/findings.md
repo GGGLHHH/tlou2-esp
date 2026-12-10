@@ -437,3 +437,12 @@ id 按 InitFactionMgr 里的顺序：0 Object、1 Threat、2 Player、3 Militia�
   `text2/<语言>.common` = {u32 个数，每条 {u64 文字键, u64 偏移}，然后是 0 结尾的 UTF-8 串，偏移从条目表后面算}。chs 简体、chi 繁体、eng 英文，17142 条。
   `text2/sid-lookup` 同样格式，是文字键 → 键名（如 `HUD_COL_NOTE_WAT_APPROACH_NOTE`），调试用。
   程序（`src/textdb.cpp`）每个游戏进程读一次 chs，约 7 毫秒，不往程序里打包任何游戏文字。
+
+## 21. 交互点（找路用，2026-12-10）
+
+- 门 `AnalogDoor` / `DoorwayProcess`，钻缝 `SqueezeThrough`，梯子 `BackgroundLadder`，绳子 `CarryRope` / `ProcessRopeCoil(Cheap)` / `WallRope` / `ProcessShimmyRope`，托举点 `BuddyBoost`。
+  都在进程记录表里，和拾取物一起扫，位置 `+0x130`。可攀爬的边缘、能跳的缺口是地形，不是对象，画不了。
+- 游戏自带「导航辅助」（脚本函数 `is-navigation-assistance-accessibility?` 读 `exe+0x41049F0`），按键把镜头转向主线方向。
+- 密码门 / 保险箱（没做完）：第 13 章密码门是 `wat-infected-tunnels-input-code-door`，它的状态脚本 `ss-wat-infected-tunnels-door-input-code`
+  声明的变量里没有密码（只有位数 5 等），编译后的脚本数据里也找不到 15243；保险箱脚本 `ss-tumbler-safe` 用 `tag-int32` 读刷出点标签。
+  下一步：在键盘输入界面里按几位后抓内存，找输入和比较的位置。

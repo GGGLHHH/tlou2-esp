@@ -1348,7 +1348,7 @@ void World::BuildTreasureSet()
     }
 }
 
-void World::ScanPickups(bool collectibles, bool supplies, bool traps)
+void World::ScanPickups(bool collectibles, bool supplies, bool traps, bool interacts)
 {
     std::vector<Pickup> found;
     const uintptr_t node = proc_.Read<uintptr_t>(proc_.Base() + kPlayerHandleRva);
@@ -1400,6 +1400,19 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
             case Sid("UpgradeManualPickup"): kind = PickupKind::Manual; break;
             case Sid("OpenableObject"): kind = PickupKind::Container; break;
             case Sid("ProcessTripWire"): kind = PickupKind::Trap; break;
+            // 找路用的交互点：门、钻缝、梯子、绳子、托举点（2026-12-10，用户常迷路）
+            case Sid("AnalogDoor"):
+            case Sid("DoorwayProcess"):
+            case Sid("SqueezeThrough"):
+            case Sid("BackgroundLadder"):
+            case Sid("CarryRope"):
+            case Sid("ProcessRopeCoil"):
+            case Sid("ProcessRopeCoilCheap"):
+            case Sid("WallRope"):
+            case Sid("ProcessShimmyRope"):
+            case Sid("BuddyBoost"):
+                kind = PickupKind::Interact;
+                break;
             default:
                 // 别的类型（多数是 ConversationPiece）：模型名是收藏品代号的才算
                 if (!info.art || !treasureCodes_.count(info.art))
@@ -1407,7 +1420,7 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
                 kind = PickupKind::Collectible;
                 break;
             }
-            if (kind == PickupKind::Trap ? !traps : kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
+            if (kind == PickupKind::Interact ? !interacts : kind == PickupKind::Trap ? !traps : kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
                 continue;
             Pickup pk{};
             pk.record = rec;
@@ -1417,7 +1430,17 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
             if (!std::isfinite(pk.pos.x) || !std::isfinite(pk.pos.y) || !std::isfinite(pk.pos.z)
                 || (pk.pos.x == 0.0f && pk.pos.y == 0.0f && pk.pos.z == 0.0f))
                 continue;
-            if (kind == PickupKind::Trap) {
+            if (kind == PickupKind::Interact) {
+                switch (info.type) {
+                case Sid("AnalogDoor"):
+                case Sid("DoorwayProcess"): pk.label = "门"; break;
+                case Sid("SqueezeThrough"): pk.label = "钻缝"; break;
+                case Sid("BackgroundLadder"): pk.label = "梯子"; break;
+                case Sid("BuddyBoost"): pk.label = "托举点"; break;
+                default: pk.label = "绳子"; break;
+                }
+                pk.known = true;
+            } else if (kind == PickupKind::Trap) {
                 // 炸过的不画
                 uint8_t det = 1;
                 if (!proc_.ReadRaw(p8 + kTripWireDetonated, &det, 1) || det)
@@ -1482,9 +1505,9 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
             ++collectibleCount_;
 }
 
-void World::UpdatePickups(bool collectibles, bool supplies, bool traps)
+void World::UpdatePickups(bool collectibles, bool supplies, bool traps, bool interacts)
 {
-    if (!(collectibles || supplies || traps) || !attached_ || !versionOk_ || dailyRun_ || !playerValid_ || !cam_.valid) {
+    if (!(collectibles || supplies || traps || interacts) || !attached_ || !versionOk_ || dailyRun_ || !playerValid_ || !cam_.valid) {
         pickups_.clear();
         collectibleCount_ = 0;
         return;
@@ -1493,7 +1516,7 @@ void World::UpdatePickups(bool collectibles, bool supplies, bool traps)
     if (now - lastPickupScan_ >= 500) {
         lastPickupScan_ = now;
         const auto t0 = std::chrono::steady_clock::now();
-        ScanPickups(collectibles, supplies, traps);
+        ScanPickups(collectibles, supplies, traps, interacts);
         pickupScanMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     for (Pickup& pk : pickups_) {

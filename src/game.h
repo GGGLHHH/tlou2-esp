@@ -224,7 +224,7 @@ constexpr uintptr_t kPickupItemId = 0x640;   // ItemPickup：物品 sid；紧跟
 
 // 可开的容器（抽屉、柜子）= OpenableObject：+0x620 里面要生成的东西的名字（sid，*none* = 空的），+0x6E0 状态（0 = 没开过，实测开过的是 2），
 // +0x6E8 已生成的拾取物句柄，+0x720 物品 sid（见过 parts，不是每个都有）。有些容器里的东西要等打开才生成，之前场景里没有那个拾取物对象。
-enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Container, Trap };
+enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Container, Trap, Interact };
 
 // 绊线雷 = ProcessTripWire：+0x130 = root 关节（炸药罐在它上方 0.25 米），+0x61A 已经炸过（脚本函数 has-trip-wire-been-detonated?）。
 // 绊线的形状按骨架画：14 个关节 root / stake / tripWire_a..i / stake_block / destr / stake1，
@@ -282,7 +282,7 @@ public:
     const Vec3& PlayerPos() const { return playerPos_; }
     const std::vector<Npc>& Npcs() const { return npcs_; }
     // 每帧调：每 0.5 秒扫一遍进程记录表找拾取物，其余时间只更新距离
-    void UpdatePickups(bool collectibles, bool supplies, bool traps);
+    void UpdatePickups(bool collectibles, bool supplies, bool traps, bool interacts = false);
     const std::vector<Pickup>& Pickups() const { return pickups_; }
     int CollectibleCount() const { return collectibleCount_; }
     double PickupScanMs() const { return pickupScanMs_; }
@@ -376,7 +376,7 @@ private:
     void LoadText();
     uintptr_t treasureTable_ = 0;
     ULONGLONG treasureAt_ = 0;
-    void ScanPickups(bool collectibles, bool supplies, bool traps);
+    void ScanPickups(bool collectibles, bool supplies, bool traps, bool interacts);
     void BuildAmmoSet();
     std::unordered_map<uintptr_t, RecInfo> recCache_;
     std::vector<Pickup> pickups_;
