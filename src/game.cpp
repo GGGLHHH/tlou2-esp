@@ -544,9 +544,44 @@ void World::ReleaseAim()
     aimInfo_ = AimInfo{};
 }
 
+// 绊线雷当自瞄目标：位置来自拾取物扫描（每 0.5 秒），障碍判断和瞄准点来自玩家的瞄准跟踪器（游戏自己把绊线雷也登记在里面，
+// 标志和敌人一样：bit1 在跟踪、bit0 看得见；条目 +0x00 是瞄准点，实测在炸弹 +0x130 上方 0.25 米，就是炸药罐）
+void World::RefreshTrapTargets()
+{
+    trapTargets_.clear();
+    for (const Pickup& pk : pickups_) {
+        if (pk.kind != PickupKind::Trap)
+            continue;
+        Npc n{};
+        n.handleNode = pk.record;
+        n.id = pk.id;
+        n.typeId = Sid("ProcessTripWire");
+        n.rel = Relation::Enemy;
+        n.pos = pk.pos;
+        n.head = pk.vis != Vis::Unknown ? pk.aim : Vec3{ pk.pos.x, pk.pos.y + 0.25f, pk.pos.z };
+        n.hasHead = true;
+        n.vis = pk.vis;
+        n.trap = true;
+        const float dx = n.head.x - cam_.pos.x, dy = n.head.y - cam_.pos.y, dz = n.head.z - cam_.pos.z;
+        n.dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        // 当前锁着的那个每帧核对一次炸没炸（扫描 0.5 秒一轮，炸了以后别再拉镜头过去）
+        if (n.id == aim_.targetId) {
+            uint8_t det = 0;
+            const uintptr_t obj = proc_.Read<uintptr_t>(n.handleNode + 8);
+            if (!SaneAddr(obj) || proc_.Read<uint32_t>(obj + kProcId) != n.id || (proc_.ReadRaw(obj + kTripWireDetonated, &det, 1) && det))
+                n.dead = true;
+        }
+        trapTargets_.push_back(n);
+    }
+}
+
 void World::UpdateAim(const AimParams& p)
 {
     UpdateShotProbe();
+    if (p.traps)
+        RefreshTrapTargets();
+    else
+        trapTargets_.clear();
     aimInfo_ = AimInfo{};
     const bool can = p.enabled && attached_ && versionOk_ && !dailyRun_ && cam_.valid && playerValid_;
     if (!can) {
@@ -568,7 +603,15 @@ void World::UpdateAim(const AimParams& p)
     const Npc* best = nullptr;
     float bestScore = 1e9f, bestAng = 0;
     const char* lost = "不在角色列表里";
-    for (const Npc& n : npcs_) {
+    // 候选 = 角色 + 绊线雷
+    std::vector<const Npc*> cands;
+    cands.reserve(npcs_.size() + trapTargets_.size());
+    for (const Npc& n : npcs_)
+        cands.push_back(&n);
+    for (const Npc& n : trapTargets_)
+        cands.push_back(&n);
+    for (const Npc* np : cands) {
+        const Npc& n = *np;
         const bool cur = n.id == aim_.targetId;
         // 已经交给引擎的目标不要求我们自己读得到头：头的位置是引擎自己取的，我们的只用来选人和记数据
         // 松键后的尾巴：只跟原来那个目标，不看夹角、不看障碍标志（不举枪时游戏不一定还更新它）
@@ -580,7 +623,7 @@ void World::UpdateAim(const AimParams& p)
         const bool blocked = p.visibleOnly && !held && n.vis == Vis::Occluded;
         const bool usable = n.rel == Relation::Enemy && !n.dead && !blocked && (n.hasHead || held) && n.handleNode && n.dist <= p.maxDist && n.dist >= 0.3f;
         if (cur && !usable)
-            lost = n.dead ? "目标死了" : n.rel != Relation::Enemy ? "不再敌对" : !n.hasHead ? "头部关节读不到" : "超出距离";
+            lost = n.dead ? (n.trap ? "绊线雷炸了" : "目标死了") : n.rel != Relation::Enemy ? "不再敌对" : !n.hasHead ? "头部关节读不到" : "超出距离";
         if (!usable)
             continue;
         const Vec3& pt = p.chest && (n.boneMask >> kChest & 1) ? n.bones[kChest] : n.head;
@@ -648,14 +691,17 @@ void World::UpdateAim(const AimParams& p)
             aim_.haveOrig = proc_.ReadRaw(req, aim_.orig, sizeof(aim_.orig));
         // 整个请求一次写好，最后才置启用位
         uint8_t body[kAimReqSize]{};
-        const uint64_t attach = p.chest ? Sid("targChest") : Sid("targHead");
+        const uint64_t attach = best->trap ? 0 : p.chest ? Sid("targChest") : Sid("targHead");
         const uint32_t unbound = 0x7FCCCCCC;
         const float ident[4] = { 0, 0, 0, 1 };
         // 弹簧强度：必须是负数才是「直接对准」。0 不是「不用弹簧」而是「弹簧软到完全不拉」——
         // 2026-12-08 第一版写的 0，实机 40 多次举枪没有一次收敛，就是这个原因（见 docs/findings.md 第 8 节）
         const float spring = -1.0f;
-        std::memcpy(body + 0x08, &best->handleNode, 8);
-        std::memcpy(body + 0x10, &best->id, 4);
+        // 绊线雷没有头部挂点：不给句柄，让引擎直接用下面的坐标
+        if (!best->trap) {
+            std::memcpy(body + 0x08, &best->handleNode, 8);
+            std::memcpy(body + 0x10, &best->id, 4);
+        }
         std::memcpy(body + 0x18, &attach, 8);
         body[0x20] = 1;                              // 句柄失效时退回下面的坐标
         std::memcpy(body + 0x30, &unbound, 4);       // BoundFrame：没绑刚体，世界坐标 = 本地坐标
@@ -866,12 +912,27 @@ void World::FlushMagic()
 {
     bool killed = false;
     int vis = 0;
+    bool seen = false;
     for (const Npc& n : npcs_) {
         if (n.id == magic_.trackId) {
             killed = n.dead;
             vis = static_cast<int>(n.vis) % 3;
+            seen = true;
             break;
         }
+    }
+    if (!seen) {
+        for (const Npc& n : trapTargets_) {
+            if (n.id == magic_.trackId) {
+                killed = n.dead;
+                vis = static_cast<int>(n.vis) % 3;
+                seen = true;
+                break;
+            }
+        }
+        // 锁的是绊线雷、它已经不在列表里了 = 被打爆了
+        if (!seen && magic_.trackIsTrap)
+            killed = true;
     }
     // 一枪打死的时候目标先没了：最后那一发要在这里补算
     const magicipc::Shared* sh = hook_.Get();
@@ -1043,6 +1104,7 @@ void World::UpdateMagic(bool want, const Npc* target, const Vec3& pt)
         if (magic_.trackId)
             FlushMagic();
         magic_.trackId = target->id;
+        magic_.trackIsTrap = target->trap;
         magic_.target = MotionTrack{};
         magic_.lastHealth = -1;
     }
@@ -1153,7 +1215,77 @@ void World::BuildAmmoSet()
     ammoSids_.erase(std::unique(ammoSids_.begin(), ammoSids_.end()), ammoSids_.end());
 }
 
-void World::ScanPickups(bool collectibles, bool supplies)
+// 绊线的形状：按名字找骨架里的 stake、tripWire_a..i、stake1，读它们的世界坐标（关节缓存的格式见 findings 第 6 节）
+void World::ReadTrapWire(uintptr_t obj, Pickup& pk)
+{
+    static constexpr uint64_t kNames[kTrapWirePts] = {
+        Sid("stake"), Sid("tripWire_a"), Sid("tripWire_b"), Sid("tripWire_c"), Sid("tripWire_d"), Sid("tripWire_e"),
+        Sid("tripWire_f"), Sid("tripWire_g"), Sid("tripWire_h"), Sid("tripWire_i"), Sid("stake1"),
+    };
+    pk.wireCount = 0;
+    const uintptr_t anim = proc_.Read<uintptr_t>(obj + 0x1C0);
+    if (!SaneAddr(anim))
+        return;
+    const uintptr_t skel = proc_.Read<uintptr_t>(anim + 0x28);
+    const uintptr_t arr = proc_.Read<uintptr_t>(anim + 0x40 + 0xA8);
+    const uint32_t n = SaneAddr(skel) ? proc_.Read<uint32_t>(skel + 0x48) : 0;
+    const uintptr_t tab = SaneAddr(skel) ? proc_.Read<uintptr_t>(skel + 0x68) : 0;
+    if (!SaneAddr(arr) || !SaneAddr(tab) || n == 0 || n > 64)
+        return;
+    uint64_t names[64][2];
+    float joints[64][8];
+    if (!proc_.ReadRaw(tab, names, n * 16) || !proc_.ReadRaw(arr, joints, n * 32))
+        return;
+    for (uint64_t want : kNames) {
+        for (uint32_t i = 0; i < n; ++i) {
+            if (names[i][0] != want)
+                continue;
+            const Vec3 v{ joints[i][0], joints[i][1], joints[i][2] };
+            const float dx = v.x - pk.pos.x, dy = v.y - pk.pos.y, dz = v.z - pk.pos.z;
+            if (Finite(v) && dx * dx + dy * dy + dz * dz < 100.0f)
+                pk.wire[pk.wireCount++] = v;
+            break;
+        }
+    }
+}
+
+// 绊线雷看不看得见：游戏把它们也登记在玩家的瞄准跟踪器里，标志和敌人一样（bit1 在跟踪、bit0 看得见）
+void World::UpdateTrapVis()
+{
+    bool any = false;
+    for (Pickup& pk : pickups_)
+        if (pk.kind == PickupKind::Trap) {
+            pk.vis = Vis::Unknown;
+            any = true;
+        }
+    if (!any || !SaneAddr(targeting_))
+        return;
+    const int32_t count = proc_.Read<int32_t>(targeting_ + kTrackCount);
+    if (count <= 0 || count > kTrackMaxEntries)
+        return;
+    trapTrack_.resize(static_cast<size_t>(count) * kTrackEntrySize);
+    if (!proc_.ReadRaw(targeting_, trapTrack_.data(), trapTrack_.size()))
+        return;
+    for (int i = 0; i < count; ++i) {
+        const uint8_t* e = trapTrack_.data() + static_cast<size_t>(i) * kTrackEntrySize;
+        const uint8_t flags = e[0x94];
+        if (!(flags & 2))
+            continue;
+        const uintptr_t node = At<uintptr_t>(e, 0x18);
+        const uint32_t id = At<uint32_t>(e, 0x20);
+        for (Pickup& pk : pickups_) {
+            if (pk.kind != PickupKind::Trap || pk.id != id || pk.record != node)
+                continue;
+            pk.vis = flags & 1 ? Vis::Visible : Vis::Occluded;
+            const Vec3 at = At<Vec3>(e, 0x00);
+            const float dx = at.x - pk.pos.x, dy = at.y - pk.pos.y, dz = at.z - pk.pos.z;
+            pk.aim = Finite(at) && dx * dx + dy * dy + dz * dz < 1.0f ? at : Vec3{ pk.pos.x, pk.pos.y + 0.25f, pk.pos.z };
+            break;
+        }
+    }
+}
+
+void World::ScanPickups(bool collectibles, bool supplies, bool traps)
 {
     std::vector<Pickup> found;
     const uintptr_t node = proc_.Read<uintptr_t>(proc_.Base() + kPlayerHandleRva);
@@ -1202,9 +1334,10 @@ void World::ScanPickups(bool collectibles, bool supplies)
             case Sid("JournalTreasure"): kind = PickupKind::Journal; break;
             case Sid("UpgradeManualPickup"): kind = PickupKind::Manual; break;
             case Sid("OpenableObject"): kind = PickupKind::Container; break;
+            case Sid("ProcessTripWire"): kind = PickupKind::Trap; break;
             default: continue;
             }
-            if (kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
+            if (kind == PickupKind::Trap ? !traps : kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
                 continue;
             Pickup pk{};
             pk.record = rec;
@@ -1214,7 +1347,15 @@ void World::ScanPickups(bool collectibles, bool supplies)
             if (!std::isfinite(pk.pos.x) || !std::isfinite(pk.pos.y) || !std::isfinite(pk.pos.z)
                 || (pk.pos.x == 0.0f && pk.pos.y == 0.0f && pk.pos.z == 0.0f))
                 continue;
-            if (kind == PickupKind::Container) {
+            if (kind == PickupKind::Trap) {
+                // 炸过的不画
+                uint8_t det = 1;
+                if (!proc_.ReadRaw(p8 + kTripWireDetonated, &det, 1) || det)
+                    continue;
+                ReadTrapWire(p8, pk);
+                pk.label = "绊线雷";
+                pk.known = true;
+            } else if (kind == PickupKind::Container) {
                 // 只标「没开过、里面登记了东西、东西还没生成出来」的
                 uint8_t c[0x128]; // 对象的 +0x600 起
                 if (!proc_.ReadRaw(p8 + 0x600, c, sizeof(c)))
@@ -1261,9 +1402,9 @@ void World::ScanPickups(bool collectibles, bool supplies)
             ++collectibleCount_;
 }
 
-void World::UpdatePickups(bool collectibles, bool supplies)
+void World::UpdatePickups(bool collectibles, bool supplies, bool traps)
 {
-    if (!(collectibles || supplies) || !attached_ || !versionOk_ || dailyRun_ || !playerValid_ || !cam_.valid) {
+    if (!(collectibles || supplies || traps) || !attached_ || !versionOk_ || dailyRun_ || !playerValid_ || !cam_.valid) {
         pickups_.clear();
         collectibleCount_ = 0;
         return;
@@ -1272,13 +1413,14 @@ void World::UpdatePickups(bool collectibles, bool supplies)
     if (now - lastPickupScan_ >= 500) {
         lastPickupScan_ = now;
         const auto t0 = std::chrono::steady_clock::now();
-        ScanPickups(collectibles, supplies);
+        ScanPickups(collectibles, supplies, traps);
         pickupScanMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     for (Pickup& pk : pickups_) {
         const float dx = pk.pos.x - cam_.pos.x, dy = pk.pos.y - cam_.pos.y, dz = pk.pos.z - cam_.pos.z;
         pk.dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     }
+    UpdateTrapVis();
 }
 
 float World::AngleFromReticle(const Vec3& p, float* right, float* up) const

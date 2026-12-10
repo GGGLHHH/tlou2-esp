@@ -165,6 +165,7 @@ struct Npc {
     Vis vis;
     uint8_t visFlags;     // 跟踪记录的原始标志（记数据用）
     float dist;           // 相机到头
+    bool trap = false;    // 绊线雷（自瞄当普通敌人处理；head = 炸药罐，取游戏瞄准跟踪器给的点）
 };
 
 struct Camera {
@@ -195,6 +196,8 @@ struct AimParams {
     bool silent = false;
     // 选目标：true = 锁定范围内离人物最近的（默认，用户定的），false = 离准星最近的
     bool nearestToPlayer = true;
+    // 绊线雷也当目标：自瞄、魔法子弹、障碍判断都和敌人一样（用户 2026-12-10）
+    bool traps = true;
 };
 
 struct WeaponMods {
@@ -221,12 +224,22 @@ constexpr uintptr_t kPickupItemId = 0x640;   // ItemPickup：物品 sid；紧跟
 
 // 可开的容器（抽屉、柜子）= OpenableObject：+0x620 里面要生成的东西的名字（sid，*none* = 空的），+0x6E0 状态（0 = 没开过，实测开过的是 2），
 // +0x6E8 已生成的拾取物句柄，+0x720 物品 sid（见过 parts，不是每个都有）。有些容器里的东西要等打开才生成，之前场景里没有那个拾取物对象。
-enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Container };
+enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Container, Trap };
+
+// 绊线雷 = ProcessTripWire：+0x130 = root 关节（炸药罐在它上方 0.25 米），+0x61A 已经炸过（脚本函数 has-trip-wire-been-detonated?）。
+// 绊线的形状按骨架画：14 个关节 root / stake / tripWire_a..i / stake_block / destr / stake1，
+// 线 = stake → tripWire_a..i → stake1（2026-12-10 实读）。+0x2A0 只是物体朝前 1 米的点，不是线
+constexpr uintptr_t kTripWireDetonated = 0x61A;
+constexpr int kTrapWirePts = 11;
 
 struct Pickup {
     uintptr_t record;
     uint32_t id;
     PickupKind kind;
+    Vec3 wire[kTrapWirePts]; // 陷阱：绊线的折线（stake → tripWire_a..i → stake1）
+    int wireCount = 0;
+    Vis vis = Vis::Unknown;  // 陷阱：游戏瞄准跟踪器给的看得见 / 被挡
+    Vec3 aim;                // 陷阱：跟踪器给的瞄准点（炸药罐）
     uint64_t item;
     int amount;
     Vec3 pos;
@@ -261,7 +274,7 @@ public:
     const Vec3& PlayerPos() const { return playerPos_; }
     const std::vector<Npc>& Npcs() const { return npcs_; }
     // 每帧调：每 0.5 秒扫一遍进程记录表找拾取物，其余时间只更新距离
-    void UpdatePickups(bool collectibles, bool supplies);
+    void UpdatePickups(bool collectibles, bool supplies, bool traps);
     const std::vector<Pickup>& Pickups() const { return pickups_; }
     int CollectibleCount() const { return collectibleCount_; }
     double PickupScanMs() const { return pickupScanMs_; }
@@ -342,7 +355,7 @@ private:
         uint64_t type = 0;
         uint32_t id = 0;
     };
-    void ScanPickups(bool collectibles, bool supplies);
+    void ScanPickups(bool collectibles, bool supplies, bool traps);
     void BuildAmmoSet();
     std::unordered_map<uintptr_t, RecInfo> recCache_;
     std::vector<Pickup> pickups_;
@@ -399,6 +412,9 @@ private:
     void UpdateMagic(bool want, const Npc* target, const Vec3& pt);
     void DisarmMagic();
     void StartShotProbe(const magicipc::Shared* sh);
+    void RefreshTrapTargets();
+    void UpdateTrapVis();
+    void ReadTrapWire(uintptr_t obj, Pickup& pk);
     void UpdateShotProbe();
     void FlushMagic();
     bool ResolveAmmo(uintptr_t weapon);
@@ -426,6 +442,7 @@ private:
         double pendingAt = 0;
         int pendingHealth = -1, lastHealth = -1;
         uint32_t pendingTarget = 0, trackId = 0;
+        bool trackIsTrap = false;
         int lockVis[3]{}, hitVis[3]{};  // 核对障碍判断用：锁定期间 / 掉血那一刻，目标被标成 没跟踪 / 看得见 / 被挡 各多少次
         MotionTrack target;
         bool aimChest = false;  // 这次瞄的是胸口（不是头）
@@ -456,6 +473,8 @@ private:
         { kPatchSpreadB, 8, { 0xC5, 0xFA, 0x10, 0x80, 0xE8, 0x00, 0x00, 0x00 }, { 0xC5, 0xF8, 0x57, 0xC0, 0x0F, 0x1F, 0x40, 0x00 } },
     };
     uintptr_t targeting_ = 0;
+    std::vector<uint8_t> trapTrack_;
+    std::vector<Npc> trapTargets_; // 自瞄候选里的绊线雷，每帧从拾取物扫描结果 + 瞄准跟踪器重建
     ULONGLONG lastSettingsScan_ = 0;
     std::vector<uint8_t> settingsBuf_;
     DbgFlag dbgFlags_[7] = {

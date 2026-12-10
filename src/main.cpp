@@ -195,6 +195,35 @@ void DrawEsp(const game::World& world)
 
     // 拾取物：收藏品是金色大菱形、不限距离；物资小一号，近处才写名字
     for (const game::Pickup& pk : world.Pickups()) {
+        if (pk.kind == game::PickupKind::Trap) {
+            if (!g_cfg.espEnabled || !g_cfg.pickTraps)
+                continue;
+            // 绊线雷：按骨架画出绊线（两根桩之间那段），炸药罐一个圆点，名字和距离一直写。60 米外不画。
+            // 颜色跟敌人一样分：游戏判定看得见 = 红，被挡 = 「被挡」色，没在跟踪 = 暗红
+            if (pk.dist > 60.0f)
+                continue;
+            const ImU32 tc = pk.vis == game::Vis::Visible ? IM_COL32(255, 60, 50, 240)
+                : pk.vis == game::Vis::Occluded ? ImGui::ColorConvertFloat4ToU32(ImVec4(g_cfg.colorHidden[0], g_cfg.colorHidden[1], g_cfg.colorHidden[2], g_cfg.colorHidden[3]))
+                : IM_COL32(190, 80, 70, 200);
+            for (int i = 0; i + 1 < pk.wireCount; ++i) {
+                float ax, ay, bx, by;
+                if (!world.WorldToScreen(pk.wire[i], size.x, size.y, ax, ay) || !world.WorldToScreen(pk.wire[i + 1], size.x, size.y, bx, by))
+                    continue;
+                draw->AddLine(ImVec2(ax, ay), ImVec2(bx, by), IM_COL32(0, 0, 0, 170), 5.0f * scale);
+                draw->AddLine(ImVec2(ax, ay), ImVec2(bx, by), tc, 2.5f * scale);
+            }
+            const game::Vec3 bomb = pk.vis != game::Vis::Unknown ? pk.aim : game::Vec3{ pk.pos.x, pk.pos.y + 0.25f, pk.pos.z };
+            float px, py;
+            if (!world.WorldToScreen(bomb, size.x, size.y, px, py) || px < 0 || px > size.x || py < 0 || py > size.y)
+                continue;
+            const float tr = 5.0f * scale;
+            draw->AddCircleFilled(ImVec2(px, py), tr + 1.5f * scale, IM_COL32(0, 0, 0, 170));
+            draw->AddCircleFilled(ImVec2(px, py), tr, tc);
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%s%s · %.0f 米", pk.label, pk.vis == game::Vis::Occluded ? "（被挡）" : "", static_cast<double>(pk.dist));
+            ShadowText(draw, ImVec2(px + tr + 4.0f * scale, py - ImGui::GetFontSize() * 0.5f), tc, buf);
+            continue;
+        }
         const bool treasure = pk.kind == game::PickupKind::Collectible || pk.kind == game::PickupKind::Journal || pk.kind == game::PickupKind::Manual;
         const bool closed = pk.kind == game::PickupKind::Container;
         if (!treasure && pk.dist > g_cfg.supplyDist)
@@ -264,6 +293,7 @@ void DrawMenu(const game::World& world, bool& running)
     ToggleSwitch("收藏品", &g_cfg.pickCollectibles, "剧情里的收藏品、日记条目、训练手册，金色菱形、不限距离，名字一直显示。赴死之旅里没有收藏品");
     ToggleSwitch("物资", &g_cfg.pickSupplies, "弹药（橙）、材料和瓶子砖块（绿）、还没开过的容器（蓝）。名字一直显示");
     ImGui::SliderFloat("物资距离", &g_cfg.supplyDist, 5.0f, 80.0f, "%.0f 米");
+    ToggleSwitch("陷阱", &g_cfg.pickTraps, "绊线雷：画出绊线和炸药罐，60 米以内都画，炸过的不画。红 = 看得见，「被挡」色 = 游戏判定被挡住");
     ImGui::SetNextItemWidth(220 * scale);
     ImGui::SliderFloat("最远距离", &g_cfg.maxDist, 10.0f, 300.0f, "%.0f 米");
     ImGui::ColorEdit4("敌人", g_cfg.colorEnemy, ImGuiColorEditFlags_NoInputs);
@@ -313,6 +343,7 @@ void DrawMenu(const game::World& world, bool& running)
             ImGui::SetTooltip("都只在锁定范围以内选。离人物最近：有更近的敌人进到范围里会换过去");
     }
     ToggleSwitch("瞄胸口", &g_cfg.aimChest, "关着 = 瞄头");
+    ToggleSwitch("也锁绊线雷", &g_cfg.aimTraps, "把绊线雷的炸药罐当普通敌人：自瞄、魔法子弹、障碍判断都一样生效，按「优先目标」和敌人一起排");
     ToggleSwitch("不锁被挡住的", &g_cfg.aimVisibleOnly, "游戏判定被墙 / 掩体挡住的敌人不会被新锁上；已经锁着的躲进掩体不马上丢");
     ToggleSwitch("魔法子弹", &g_cfg.magicBullet, "锁着目标时，每一发的弹道直接指向目标（按目标和自己的移动外推），不用等镜头转到位。弹速不变；弓、弩、喷火器不生效");
     ToggleSwitch("显示锁定范围", &g_cfg.aimFovCircle);
@@ -444,7 +475,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
             wm.zeroSpread = g_cfg.zeroSpread;
             world.UpdateWeaponMods(wm);
         }
-        world.UpdatePickups(g_cfg.espEnabled && g_cfg.pickCollectibles, g_cfg.espEnabled && g_cfg.pickSupplies);
+        // 自瞄锁绊线雷要用到扫描结果：透视里关了陷阱也照样扫，只是不画
+        world.UpdatePickups(g_cfg.espEnabled && g_cfg.pickCollectibles, g_cfg.espEnabled && g_cfg.pickSupplies,
+            (g_cfg.espEnabled && g_cfg.pickTraps) || ((g_cfg.aimEnabled || g_cfg.aimSilent) && g_cfg.aimTraps));
         {
             // 自瞄只在游戏窗口在前台时工作
             const HWND fgw = GetForegroundWindow();
@@ -468,6 +501,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
             ap.magicBullet = g_cfg.aimEnabled && g_cfg.magicBullet;
             ap.silent = g_cfg.aimSilent;
             ap.nearestToPlayer = g_cfg.aimPriority == 0;
+            ap.traps = g_cfg.aimTraps;
             world.UpdateAim(ap);
             for (const std::string& ev : world.TakeEvents())
                 Log("%s", ev.c_str());

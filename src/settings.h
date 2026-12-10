@@ -35,6 +35,8 @@ struct Settings {
     bool pickCollectibles = true; // 收藏品 / 日记条目 / 训练手册
     bool pickSupplies = false;    // 弹药、材料、瓶子砖块（用户 2026-12-08：只要收藏品，物资不需要）
     float supplyDist = 25.0f;     // 物资画多远
+    bool pickTraps = true;        // 陷阱：绊线雷（用户 2026-12-10：被绊线雷炸死好几次）
+    bool aimTraps = true;         // 自瞄也锁绊线雷（当普通敌人：魔法子弹、障碍判断照样生效）
     float colorHidden[4] = { 0.55f, 0.68f, 1.0f, 0.75f };
 
     bool aimEnabled = true;
@@ -80,6 +82,8 @@ struct Settings {
         b(L"pick_collectibles", pickCollectibles);
         b(L"pick_supplies", pickSupplies);
         f(L"supply_dist", supplyDist);
+        b(L"pick_traps", pickTraps);
+        b(L"aim_traps", aimTraps);
         for (int i = 0; i < 4; ++i) {
             wchar_t k[24];
             swprintf(k, 24, L"hidden_c%d", i);
