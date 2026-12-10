@@ -1,5 +1,7 @@
 #include "game.h"
 
+#include "textdb.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1285,6 +1287,67 @@ void World::UpdateTrapVis()
     }
 }
 
+// 游戏的本地化文字：从安装目录的 core.psarc 里读 text2/chs.common（读不到依次试繁体、英文）。每个游戏进程只试一次
+void World::LoadText()
+{
+    if (textPid_ == proc_.Pid())
+        return;
+    textPid_ = proc_.Pid();
+    text_.clear();
+    wchar_t exe[MAX_PATH];
+    DWORD len = MAX_PATH;
+    if (!QueryFullProcessImageNameW(proc_.Handle(), 0, exe, &len)) {
+        events_.emplace_back("收藏品名字：拿不到游戏路径，只显示代号");
+        return;
+    }
+    std::wstring core(exe, len);
+    core = core.substr(0, core.find_last_of(L"\\/") + 1) + L"build\\pc\\main\\core.psarc";
+    std::string err;
+    for (const char* lang : { "chs", "chi", "eng" }) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (textdb::LoadCommon(core, lang, text_, err)) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "收藏品名字：读了游戏的 %s 文字表，%zu 条，用时 %.0f 毫秒", lang, text_.size(),
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            events_.emplace_back(buf);
+            return;
+        }
+    }
+    events_.emplace_back("收藏品名字：读不了游戏的文字表（" + err + "），只显示代号");
+}
+
+// 收藏品定义表：代号字符串 → 哈希。表是全局的，换关卡才可能变：指针变了或者 30 秒到了再重读
+void World::BuildTreasureSet()
+{
+    const ULONGLONG now = GetTickCount64();
+    const uintptr_t root = proc_.Read<uintptr_t>(proc_.Base() + kTreasureRootRva);
+    const uintptr_t table = SaneAddr(root) ? proc_.Read<uintptr_t>(root + kTreasureTableOff) : 0;
+    LoadText();
+    if (table == treasureTable_ && now - treasureAt_ < 30000)
+        return;
+    treasureTable_ = table;
+    treasureAt_ = now;
+    treasureCodes_.clear();
+    const int32_t n = SaneAddr(table) ? proc_.Read<int32_t>(table) : 0;
+    const uintptr_t ents = n > 0 && n <= 4096 ? proc_.Read<uintptr_t>(table + 8) : 0;
+    if (!SaneAddr(ents))
+        return;
+    std::vector<uint8_t> buf(static_cast<size_t>(n) * kTreasureEntrySize);
+    if (!proc_.ReadRaw(ents, buf.data(), buf.size()))
+        return;
+    for (int32_t i = 0; i < n; ++i) {
+        const uintptr_t sp = At<uintptr_t>(buf.data() + static_cast<size_t>(i) * kTreasureEntrySize, 0x30);
+        char s[96]{};
+        if (!SaneAddr(sp) || !proc_.ReadRaw(sp, s, sizeof(s) - 1))
+            continue;
+        s[sizeof(s) - 1] = 0;
+        // 表里混着通用模型名（实测有 invisible-cube，场景里几十个隐形碰撞盒都用它），这种不算
+        if (std::strlen(s) < 3 || std::strncmp(s, "invis", 5) == 0)
+            continue;
+        treasureCodes_.emplace(Sid(s), TreasureInfo{ s, At<uint64_t>(buf.data() + static_cast<size_t>(i) * kTreasureEntrySize, 0x08) });
+    }
+}
+
 void World::ScanPickups(bool collectibles, bool supplies, bool traps)
 {
     std::vector<Pickup> found;
@@ -1294,6 +1357,7 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
         return;
     }
     BuildAmmoSet();
+    BuildTreasureSet();
     // 表没有现成的头可读：以玩家句柄节点为准，前后各看 1 MB（实测有效记录跨 240 KB）
     constexpr size_t kWin = 0x100000;
     constexpr size_t kChunkRecs = 682;
@@ -1319,11 +1383,12 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
             if (it != recCache_.end() && it->second.ptr == p8 && !recheck) {
                 info = it->second;
             } else {
-                uint8_t head[0x98];
+                uint8_t head[kProcArt + 8];
                 info.ptr = p8;
                 if (proc_.ReadRaw(p8, head, sizeof(head)) && At<uintptr_t>(head, kProcRecordBack) == rec) {
                     info.type = At<uint64_t>(head, kProcTypeId);
                     info.id = At<uint32_t>(head, kProcId);
+                    info.art = At<uint64_t>(head, kProcArt);
                 }
             }
             next.emplace(rec, info);
@@ -1335,7 +1400,12 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
             case Sid("UpgradeManualPickup"): kind = PickupKind::Manual; break;
             case Sid("OpenableObject"): kind = PickupKind::Container; break;
             case Sid("ProcessTripWire"): kind = PickupKind::Trap; break;
-            default: continue;
+            default:
+                // 别的类型（多数是 ConversationPiece）：模型名是收藏品代号的才算
+                if (!info.art || !treasureCodes_.count(info.art))
+                    continue;
+                kind = PickupKind::Collectible;
+                break;
             }
             if (kind == PickupKind::Trap ? !traps : kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
                 continue;
@@ -1390,6 +1460,16 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps)
                 }
             } else {
                 pk.label = kind == PickupKind::Collectible ? "收藏品" : kind == PickupKind::Journal ? "日记条目" : "训练手册";
+                const auto tc = treasureCodes_.find(info.art);
+                if (tc != treasureCodes_.end()) {
+                    const std::string& c = tc->second.code;
+                    const auto tx = text_.find(tc->second.textKey);
+                    pk.name = tx != text_.end() && !tx->second.empty() ? tx->second : c; // 游戏里显示的名字，读不到就用代号
+                    pk.known = true;
+                    pk.label = c.rfind("card-", 0) == 0 ? "交易卡" : c.rfind("coin-", 0) == 0 ? "硬币" : c.rfind("manual-", 0) == 0 ? "训练手册" : pk.label;
+                    if (kind == PickupKind::Collectible && pk.label == std::string("收藏品"))
+                        pk.label = "文物";
+                }
             }
             found.push_back(pk);
         }

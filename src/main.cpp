@@ -238,7 +238,9 @@ void DrawEsp(const game::World& world)
         draw->AddNgonFilled(ImVec2(px, py), pr, pc, 4);
         { // 名字一直写，不看距离（用户 2026-12-08 要的）
             char buf[96];
-            if (closed && pk.known)
+            if (treasure && !pk.name.empty())
+                snprintf(buf, sizeof(buf), "%s · %s · %.0f 米", pk.label, pk.name.c_str(), static_cast<double>(pk.dist));
+            else if (closed && pk.known)
                 snprintf(buf, sizeof(buf), "未开 · %s · %.0f 米", pk.label, static_cast<double>(pk.dist));
             else if (!treasure && pk.amount > 1)
                 snprintf(buf, sizeof(buf), "%s ×%d · %.0f 米", pk.label, pk.amount, static_cast<double>(pk.dist));

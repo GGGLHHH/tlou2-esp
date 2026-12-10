@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/third_party/imgui)
-set(APP_SOURCES src/main.cpp src/overlay.cpp src/process.cpp src/game.cpp src/hook_link.cpp)
+set(APP_SOURCES src/main.cpp src/overlay.cpp src/process.cpp src/game.cpp src/hook_link.cpp src/textdb.cpp)
 # 注入用的 DLL 编完复制到固定位置，主程序当资源带着（单文件成品，运行时再写到 %LOCALAPPDATA%）
 set(HOOK_EMBED_DLL ${CMAKE_BINARY_DIR}/embed/tlou2_hook.dll)
 configure_file(src/hook_res.rc.in ${CMAKE_BINARY_DIR}/hook_res.rc @ONLY)
@@ -21,7 +21,7 @@ target_compile_definitions(tlou2_esp PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEA
 target_compile_options(tlou2_esp PRIVATE /utf-8 /MP)
 set_source_files_properties(${APP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4")
 set_source_files_properties(src/main.cpp PROPERTIES COMPILE_DEFINITIONS "TLOU2_ESP_VERSION=\"${PROJECT_VERSION}\"")
-target_link_libraries(tlou2_esp PRIVATE d3d11 dxgi dwmapi)
+target_link_libraries(tlou2_esp PRIVATE d3d11 dxgi dwmapi bcrypt)
 
 # 注入用的 DLL：魔法子弹 / 静默瞄准在游戏线程上改子弹方向。主程序带着它，需要时自己装进游戏；tlou2_inject 是开发用的装 / 卸工具
 add_library(tlou2_hook SHARED src/hook/hook_dll.cpp)

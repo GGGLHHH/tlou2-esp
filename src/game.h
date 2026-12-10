@@ -230,12 +230,20 @@ enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Co
 // 绊线的形状按骨架画：14 个关节 root / stake / tripWire_a..i / stake_block / destr / stake1，
 // 线 = stake → tripWire_a..i → stake1（2026-12-10 实读）。+0x2A0 只是物体朝前 1 米的点，不是线
 constexpr uintptr_t kTripWireDetonated = 0x61A;
+
+// 收藏品定义表 [[exe+0x3D72C18]+0x1178] → {int 个数（273）, +8 条目}，每条 0xE8，+0x30 = 代号字符串。
+// 场景里的收藏品（交易卡、硬币、笔记等，多数是 ConversationPiece）的模型名（+0x180）就是这个代号（2026-12-10 实读）
+constexpr uintptr_t kTreasureRootRva = 0x3D72C18;
+constexpr uintptr_t kTreasureTableOff = 0x1178;
+constexpr size_t kTreasureEntrySize = 0xE8;
+constexpr uintptr_t kProcArt = 0x180;
 constexpr int kTrapWirePts = 11;
 
 struct Pickup {
     uintptr_t record;
     uint32_t id;
     PickupKind kind;
+    std::string name;        // 收藏品：定义表里的代号（如 card-bk、coin-ohio、wat-…-note）
     Vec3 wire[kTrapWirePts]; // 陷阱：绊线的折线（stake → tripWire_a..i → stake1）
     int wireCount = 0;
     Vis vis = Vis::Unknown;  // 陷阱：游戏瞄准跟踪器给的看得见 / 被挡
@@ -354,7 +362,20 @@ private:
         uintptr_t ptr = 0;
         uint64_t type = 0;
         uint32_t id = 0;
+        uint64_t art = 0;   // +0x180 模型名
     };
+    void BuildTreasureSet();
+    struct TreasureInfo {
+        std::string code;   // 定义表里的代号，如 card-bk
+        uint64_t textKey;   // 条目 +0x08：名字的文字键
+    };
+    std::unordered_map<uint64_t, TreasureInfo> treasureCodes_; // 按代号的哈希（= 场景里对象 +0x180 的模型名）
+    // 游戏的本地化文字（从安装目录的 core.psarc 读，见 textdb.h），每个游戏进程读一次
+    std::unordered_map<uint64_t, std::string> text_;
+    DWORD textPid_ = 0;
+    void LoadText();
+    uintptr_t treasureTable_ = 0;
+    ULONGLONG treasureAt_ = 0;
     void ScanPickups(bool collectibles, bool supplies, bool traps);
     void BuildAmmoSet();
     std::unordered_map<uintptr_t, RecInfo> recCache_;
