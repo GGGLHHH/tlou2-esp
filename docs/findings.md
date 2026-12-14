@@ -446,3 +446,8 @@ id 按 InitFactionMgr 里的顺序：0 Object、1 Threat、2 Player、3 Militia�
 - 密码门 / 保险箱（没做完）：第 13 章密码门是 `wat-infected-tunnels-input-code-door`，它的状态脚本 `ss-wat-infected-tunnels-door-input-code`
   声明的变量里没有密码（只有位数 5 等），编译后的脚本数据里也找不到 15243；保险箱脚本 `ss-tumbler-safe` 用 `tag-int32` 读刷出点标签。
   下一步：在键盘输入界面里按几位后抓内存，找输入和比较的位置。
+- 保险箱密码（2026-12-11 实读 `res-infected-streets-safe-01`，ConversationPiece）：密码不在脚本里，在刷出点的标签里。
+  对象 `+0x150` = 刷出点；刷出点 `+0xB8` = 标签表指针（指向刷出点 `+0xC8`），`+0xC0` = 条数；每条 `{u64 键 sid, 值指针}`，
+  值 = `{u16 类型（1 = int32、4 = float、0xD = sid）, …, +8 数据指针}`。密码是键 `0x110CB509046DEE0C` 的整数（名字没反查出来），
+  `308265` = 30-82-65，和攻略对得上。脚本 `ss-tumbler-safe` 的实例挂在对象上（这个柜子是 `+0x220`，程序里按实例 `+0x18` = 脚本名去找），
+  实例 `+0x50` = 当前状态，转密码盘时是 `input-number`。透视里转密码盘时在画面上方显示密码。
