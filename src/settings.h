@@ -38,6 +38,7 @@ struct Settings {
     bool pickTraps = true;        // 陷阱：绊线雷（用户 2026-12-10：被绊线雷炸死好几次）
     bool pickInteracts = true;    // 交互点：门、钻缝、梯子、绳子、托举点（用户 2026-12-10：常迷路）
     float interactDist = 30.0f;
+    bool safeCodes = true;        // 转保险柜密码盘时在屏幕上方显示密码（用户 2026-12-11）
     bool aimTraps = true;         // 自瞄也锁绊线雷（当普通敌人：魔法子弹、障碍判断照样生效）
     float colorHidden[4] = { 0.55f, 0.68f, 1.0f, 0.75f };
 
@@ -87,6 +88,7 @@ struct Settings {
         b(L"pick_traps", pickTraps);
         b(L"pick_interacts", pickInteracts);
         f(L"interact_dist", interactDist);
+        b(L"safe_codes", safeCodes);
         b(L"aim_traps", aimTraps);
         for (int i = 0; i < 4; ++i) {
             wchar_t k[24];

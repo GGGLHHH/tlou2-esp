@@ -1348,7 +1348,123 @@ void World::BuildTreasureSet()
     }
 }
 
-void World::ScanPickups(bool collectibles, bool supplies, bool traps, bool interacts)
+void FormatSafeCode(int code, char* out, size_t n)
+{
+    if (code >= 0 && code < 1000000)
+        snprintf(out, n, "%02d-%02d-%02d", code / 10000, code / 100 % 100, code % 100);
+    else
+        snprintf(out, n, "%d", code);
+}
+
+// 保险柜密码：刷出点标签表里 kSafeCodeTag 那条（int32）。不是保险柜返回 -1
+int World::ReadSafeCode(uintptr_t obj)
+{
+    const uintptr_t sp = proc_.Read<uintptr_t>(obj + kProcSpawner);
+    if (!SaneAddr(sp))
+        return -1;
+    struct {
+        uintptr_t list;
+        uint32_t count;
+    } h{};
+    if (!proc_.ReadRaw(sp + 0xB8, &h, 12) || h.list != sp + 0xC8 || h.count == 0 || h.count > 256)
+        return -1;
+    uint64_t tags[512];
+    if (!proc_.ReadRaw(h.list, tags, h.count * 16))
+        return -1;
+    for (uint32_t i = 0; i < h.count; ++i) {
+        if (tags[i * 2] != kSafeCodeTag)
+            continue;
+        struct {
+            uint16_t type;
+            uint16_t size;
+            uint32_t pad;
+            uintptr_t data;
+        } v{};
+        if (!SaneAddr(tags[i * 2 + 1]) || !proc_.ReadRaw(tags[i * 2 + 1], &v, sizeof(v)) || v.type != 1 || !SaneAddr(v.data))
+            return -1;
+        const int32_t code = proc_.Read<int32_t>(v.data);
+        return code >= 0 ? code : -1;
+    }
+    return -1;
+}
+
+// 对象里指向自己脚本实例的指针（实例 +0x18 = 脚本名）。实测 ConversationPiece 在 +0x220，这里按名字找，不写死偏移
+uintptr_t World::FindScript(uintptr_t obj, uint64_t name)
+{
+    uintptr_t q[0x80];
+    if (!proc_.ReadRaw(obj, q, sizeof(q)))
+        return 0;
+    for (uintptr_t a : q)
+        if (SaneAddr(a) && (a & 7) == 0 && proc_.Read<uint64_t>(a + kScriptName) == name)
+            return a;
+    return 0;
+}
+
+namespace {
+const char* SafeStateName(uint64_t s)
+{
+    switch (s) {
+    case Sid("setup"): return "setup";
+    case Sid("wait-interact"): return "wait-interact（等互动）";
+    case Sid("move-to"): return "move-to（走到柜前）";
+    case Sid("input-number"): return "input-number（转密码盘）";
+    case Sid("check-inventory"): return "check-inventory";
+    case Sid("open"): return "open（打开）";
+    case Sid("complete"): return "complete（已打开）";
+    case Sid("already-complete"): return "already-complete（以前开过）";
+    case Sid("fail"): return "fail";
+    case Sid("early-exit"): return "early-exit（中途退出）";
+    case Sid("play-idle"): return "play-idle";
+    case Sid("no-know-code"): return "no-know-code";
+    case Sid("attacked-out"): return "attacked-out（被打断）";
+    default: return "未知";
+    }
+}
+} // namespace
+
+// 每帧：4 米内的保险柜读脚本状态，转密码盘（input-number）时标成 active，画面上方显示密码
+void World::UpdateSafes()
+{
+    bool any = false, nearby = false;
+    for (Pickup& pk : pickups_) {
+        if (pk.kind != PickupKind::Safe)
+            continue;
+        pk.active = false;
+        const float dx = pk.pos.x - playerPos_.x, dy = pk.pos.y - playerPos_.y, dz = pk.pos.z - playerPos_.z;
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > 4.0f)
+            continue;
+        nearby = true;
+        uint64_t state = 0;
+        if (pk.script && proc_.Read<uint64_t>(pk.script + kScriptName) == Sid("ss-tumbler-safe"))
+            state = proc_.Read<uint64_t>(pk.script + kScriptState);
+        // 找不到脚本实例就按距离：互动时人贴着柜子（实测 0.8 米）
+        pk.active = state ? state == Sid("input-number") : d < 1.5f;
+        char code[24];
+        FormatSafeCode(pk.code, code, sizeof(code));
+        if (state && state != safeState_) {
+            safeState_ = state;
+            char buf[160];
+            snprintf(buf, sizeof(buf), "保险柜 %s：脚本状态 %s（%.1f 米）", code, SafeStateName(state), static_cast<double>(d));
+            events_.emplace_back(buf);
+        }
+        if (pk.active) {
+            any = true;
+            if (safeShown_ != pk.id) {
+                safeShown_ = pk.id;
+                char buf[160];
+                snprintf(buf, sizeof(buf), "保险柜密码：显示 %s（%s）", code, state ? "脚本在转密码盘" : "没找到脚本实例，按距离");
+                events_.emplace_back(buf);
+            }
+        }
+    }
+    if (!any)
+        safeShown_ = 0;
+    if (!nearby)
+        safeState_ = 0;
+}
+
+void World::ScanPickups(bool collectibles, bool supplies, bool traps, bool interacts, bool safes)
 {
     std::vector<Pickup> found;
     const uintptr_t node = proc_.Read<uintptr_t>(proc_.Base() + kPlayerHandleRva);
@@ -1389,6 +1505,11 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps, bool inter
                     info.type = At<uint64_t>(head, kProcTypeId);
                     info.id = At<uint32_t>(head, kProcId);
                     info.art = At<uint64_t>(head, kProcArt);
+                    if (info.type == Sid("ConversationPiece")) {
+                        info.safeCode = ReadSafeCode(p8);
+                        if (info.safeCode >= 0)
+                            info.script = FindScript(p8, Sid("ss-tumbler-safe"));
+                    }
                 }
             }
             next.emplace(rec, info);
@@ -1414,13 +1535,17 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps, bool inter
                 kind = PickupKind::Interact;
                 break;
             default:
-                // 别的类型（多数是 ConversationPiece）：模型名是收藏品代号的才算
+                // 别的类型（多数是 ConversationPiece）：保险柜，或者模型名是收藏品代号的
+                if (info.safeCode >= 0) {
+                    kind = PickupKind::Safe;
+                    break;
+                }
                 if (!info.art || !treasureCodes_.count(info.art))
                     continue;
                 kind = PickupKind::Collectible;
                 break;
             }
-            if (kind == PickupKind::Interact ? !interacts : kind == PickupKind::Trap ? !traps : kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
+            if (kind == PickupKind::Safe ? !safes : kind == PickupKind::Interact ? !interacts : kind == PickupKind::Trap ? !traps : kind == PickupKind::Supply || kind == PickupKind::Container ? !supplies : !collectibles)
                 continue;
             Pickup pk{};
             pk.record = rec;
@@ -1439,6 +1564,11 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps, bool inter
                 case Sid("BuddyBoost"): pk.label = "托举点"; break;
                 default: pk.label = "绳子"; break;
                 }
+                pk.known = true;
+            } else if (kind == PickupKind::Safe) {
+                pk.code = info.safeCode;
+                pk.script = info.script;
+                pk.label = "保险柜";
                 pk.known = true;
             } else if (kind == PickupKind::Trap) {
                 // 炸过的不画
@@ -1505,9 +1635,9 @@ void World::ScanPickups(bool collectibles, bool supplies, bool traps, bool inter
             ++collectibleCount_;
 }
 
-void World::UpdatePickups(bool collectibles, bool supplies, bool traps, bool interacts)
+void World::UpdatePickups(bool collectibles, bool supplies, bool traps, bool interacts, bool safes)
 {
-    if (!(collectibles || supplies || traps || interacts) || !attached_ || !versionOk_ || dailyRun_ || !playerValid_ || !cam_.valid) {
+    if (!(collectibles || supplies || traps || interacts || safes) || !attached_ || !versionOk_ || dailyRun_ || !playerValid_ || !cam_.valid) {
         pickups_.clear();
         collectibleCount_ = 0;
         return;
@@ -1516,13 +1646,14 @@ void World::UpdatePickups(bool collectibles, bool supplies, bool traps, bool int
     if (now - lastPickupScan_ >= 500) {
         lastPickupScan_ = now;
         const auto t0 = std::chrono::steady_clock::now();
-        ScanPickups(collectibles, supplies, traps, interacts);
+        ScanPickups(collectibles, supplies, traps, interacts, safes);
         pickupScanMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     for (Pickup& pk : pickups_) {
         const float dx = pk.pos.x - cam_.pos.x, dy = pk.pos.y - cam_.pos.y, dz = pk.pos.z - cam_.pos.z;
         pk.dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     }
+    UpdateSafes();
     UpdateTrapVis();
 }
 

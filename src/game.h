@@ -224,7 +224,18 @@ constexpr uintptr_t kPickupItemId = 0x640;   // ItemPickup：物品 sid；紧跟
 
 // 可开的容器（抽屉、柜子）= OpenableObject：+0x620 里面要生成的东西的名字（sid，*none* = 空的），+0x6E0 状态（0 = 没开过，实测开过的是 2），
 // +0x6E8 已生成的拾取物句柄，+0x720 物品 sid（见过 parts，不是每个都有）。有些容器里的东西要等打开才生成，之前场景里没有那个拾取物对象。
-enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Container, Trap, Interact };
+enum class PickupKind : uint8_t { Supply, Ammo, Collectible, Journal, Manual, Container, Trap, Interact, Safe };
+
+// 保险柜（脚本 ss-tumbler-safe，2026-12-11 实读 res-infected-streets-safe-01）：多数是 ConversationPiece。
+// 对象 +0x150 = 刷出点；刷出点 +0xB8 = 标签表指针（指向刷出点 +0xC8），+0xC0 = 条数，每条 {u64 键 sid, 值指针}；
+// 值 = {u16 类型（1 = int32）, …, +8 数据指针}。密码是键 0x110CB509046DEE0C（名字没反查出来）的整数，308265 = 30-82-65。
+// 对象里有指针指向脚本实例：实例 +0x18 = 脚本名，+0x50 = 当前状态（转密码盘时是 input-number）
+constexpr uintptr_t kProcSpawner = 0x150;
+constexpr uint64_t kSafeCodeTag = 0x110CB509046DEE0Cull;
+constexpr uintptr_t kScriptName = 0x18;
+constexpr uintptr_t kScriptState = 0x50;
+// 6 位以内按两位一组写成 30-82-65，更长的原样写
+void FormatSafeCode(int code, char* out, size_t n);
 
 // 绊线雷 = ProcessTripWire：+0x130 = root 关节（炸药罐在它上方 0.25 米），+0x61A 已经炸过（脚本函数 has-trip-wire-been-detonated?）。
 // 绊线的形状按骨架画：14 个关节 root / stake / tripWire_a..i / stake_block / destr / stake1，
@@ -254,6 +265,9 @@ struct Pickup {
     float dist;          // 到相机
     const char* label;
     bool known;          // label 是认出来的物品名（不是「物资」「未开的容器」这种统称）
+    int code = -1;       // 保险柜：密码（整数，308265 = 30-82-65）
+    uintptr_t script = 0; // 保险柜：脚本实例
+    bool active = false;  // 保险柜：正在转密码盘（脚本状态 input-number）
 };
 
 struct Stats {
@@ -282,7 +296,7 @@ public:
     const Vec3& PlayerPos() const { return playerPos_; }
     const std::vector<Npc>& Npcs() const { return npcs_; }
     // 每帧调：每 0.5 秒扫一遍进程记录表找拾取物，其余时间只更新距离
-    void UpdatePickups(bool collectibles, bool supplies, bool traps, bool interacts = false);
+    void UpdatePickups(bool collectibles, bool supplies, bool traps, bool interacts = false, bool safes = false);
     const std::vector<Pickup>& Pickups() const { return pickups_; }
     int CollectibleCount() const { return collectibleCount_; }
     double PickupScanMs() const { return pickupScanMs_; }
@@ -363,7 +377,14 @@ private:
         uint64_t type = 0;
         uint32_t id = 0;
         uint64_t art = 0;   // +0x180 模型名
+        int32_t safeCode = -1;   // 保险柜密码（不是保险柜 = -1）
+        uintptr_t script = 0;    // 保险柜的脚本实例
     };
+    int ReadSafeCode(uintptr_t obj);
+    void UpdateSafes();
+    uintptr_t FindScript(uintptr_t obj, uint64_t name);
+    uint32_t safeShown_ = 0;     // 上次记日志的保险柜（对象 id），免得刷屏
+    uint64_t safeState_ = 0;
     void BuildTreasureSet();
     struct TreasureInfo {
         std::string code;   // 定义表里的代号，如 card-bk
@@ -376,7 +397,7 @@ private:
     void LoadText();
     uintptr_t treasureTable_ = 0;
     ULONGLONG treasureAt_ = 0;
-    void ScanPickups(bool collectibles, bool supplies, bool traps, bool interacts);
+    void ScanPickups(bool collectibles, bool supplies, bool traps, bool interacts, bool safes);
     void BuildAmmoSet();
     std::unordered_map<uintptr_t, RecInfo> recCache_;
     std::vector<Pickup> pickups_;

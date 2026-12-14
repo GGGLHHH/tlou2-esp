@@ -120,6 +120,23 @@ void DrawEsp(const game::World& world)
         ShadowText(draw, ImVec2(size.x * 0.5f - ImGui::CalcTextSize(msg).x * 0.5f, 48.0f * scale), IM_COL32(255, 210, 90, 255), msg);
         return;
     }
+    // 保险柜密码：转密码盘时在画面上方居中写大字。不受透视总开关管（用户 2026-12-11：互动的时候显示）
+    for (const game::Pickup& pk : world.Pickups()) {
+        if (pk.kind != game::PickupKind::Safe || !pk.active || pk.code < 0)
+            continue;
+        char code[24], buf[64];
+        game::FormatSafeCode(pk.code, code, sizeof(code));
+        snprintf(buf, sizeof(buf), "保险柜密码  %s", code);
+        ImFont* font = ImGui::GetFont();
+        const float fs = ImGui::GetFontSize() * 2.2f;
+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, buf);
+        const ImVec2 tp(size.x * 0.5f - ts.x * 0.5f, size.y * 0.18f);
+        const float pad = 14.0f * scale;
+        draw->AddRectFilled(ImVec2(tp.x - pad, tp.y - pad * 0.6f), ImVec2(tp.x + ts.x + pad, tp.y + ts.y + pad * 0.6f), IM_COL32(0, 0, 0, 165), 8.0f * scale);
+        draw->AddText(font, fs, ImVec2(tp.x + 2, tp.y + 2), IM_COL32(0, 0, 0, 220), buf);
+        draw->AddText(font, fs, tp, IM_COL32(255, 214, 80, 255), buf);
+        break;
+    }
     if (!g_cfg.espEnabled || !world.Cam().valid)
         return;
 
@@ -195,6 +212,8 @@ void DrawEsp(const game::World& world)
 
     // 拾取物：收藏品是金色大菱形、不限距离；物资小一号，近处才写名字
     for (const game::Pickup& pk : world.Pickups()) {
+        if (pk.kind == game::PickupKind::Safe)
+            continue;
         if (pk.kind == game::PickupKind::Interact) {
             // 交互点（找路用）：青色小圆圈 + 名字，近处才画
             if (pk.dist > g_cfg.interactDist)
@@ -314,6 +333,7 @@ void DrawMenu(const game::World& world, bool& running)
     ToggleSwitch("交互点", &g_cfg.pickInteracts, "找路用：门、钻缝、梯子、绳子、托举点，青色圆圈");
     ImGui::SetNextItemWidth(220 * scale);
     ImGui::SliderFloat("交互点距离", &g_cfg.interactDist, 10.0f, 80.0f, "%.0f 米");
+    ToggleSwitch("保险柜密码", &g_cfg.safeCodes, "转保险柜密码盘时在画面上方显示密码（读游戏里这个保险柜的设置），不受透视总开关管");
     ToggleSwitch("陷阱", &g_cfg.pickTraps, "绊线雷：画出绊线和炸药罐，60 米以内都画，炸过的不画。红 = 看得见，「被挡」色 = 游戏判定被挡住");
     ImGui::SetNextItemWidth(220 * scale);
     ImGui::SliderFloat("最远距离", &g_cfg.maxDist, 10.0f, 300.0f, "%.0f 米");
@@ -498,7 +518,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
         }
         // 自瞄锁绊线雷要用到扫描结果：透视里关了陷阱也照样扫，只是不画
         world.UpdatePickups(g_cfg.espEnabled && g_cfg.pickCollectibles, g_cfg.espEnabled && g_cfg.pickSupplies,
-            (g_cfg.espEnabled && g_cfg.pickTraps) || ((g_cfg.aimEnabled || g_cfg.aimSilent) && g_cfg.aimTraps), g_cfg.espEnabled && g_cfg.pickInteracts);
+            (g_cfg.espEnabled && g_cfg.pickTraps) || ((g_cfg.aimEnabled || g_cfg.aimSilent) && g_cfg.aimTraps), g_cfg.espEnabled && g_cfg.pickInteracts, g_cfg.safeCodes);
         {
             // 自瞄只在游戏窗口在前台时工作
             const HWND fgw = GetForegroundWindow();
